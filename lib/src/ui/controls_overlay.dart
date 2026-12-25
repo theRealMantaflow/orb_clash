@@ -394,6 +394,7 @@ class _FlipButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final nextColor = currentPolarity.opposite.color;
     final currentColor = currentPolarity.color;
+    final bool onCooldown = cooldownProgress > 0;
     const double size = 78;
 
     return AnimatedScale(
@@ -410,38 +411,45 @@ class _FlipButton extends StatelessWidget {
               height: size,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: pressed
-                    ? currentColor.withValues(alpha: 0.24)
-                    : GameConfig.backgroundColor.withValues(alpha: 0.82),
+                color: onCooldown
+                    ? GameConfig.voidColor.withValues(alpha: 0.88)
+                    : (pressed
+                          ? currentColor.withValues(alpha: 0.24)
+                          : GameConfig.backgroundColor.withValues(alpha: 0.82)),
                 border: Border.all(
-                  color: cooldownProgress > 0
-                      ? nextColor.withValues(alpha: 0.45)
+                  color: onCooldown
+                      ? nextColor.withValues(alpha: 0.35)
                       : (pressed ? Colors.white : nextColor),
                   width: pressed ? 3.2 : 2.6,
                 ),
               ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.sync_rounded,
-                    color: nextColor,
-                    size: 26,
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    'FLIP',
-                    style: GoogleFonts.orbitron(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.1,
+              child: Opacity(
+                opacity: onCooldown ? 0.52 : 1.0,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.sync_rounded,
+                      color: nextColor,
+                      size: 26,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 1),
+                    Text(
+                      onCooldown
+                          ? '${(cooldownProgress * GameConfig.flipCooldown * 1000).ceil()}ms'
+                          : 'FLIP',
+                      style: GoogleFonts.orbitron(
+                        color: Colors.white,
+                        fontSize: onCooldown ? 9.5 : 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: onCooldown ? 0.4 : 1.1,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            if (cooldownProgress > 0)
+            if (onCooldown)
               IgnorePointer(
                 child: CustomPaint(
                   size: const Size.square(size),

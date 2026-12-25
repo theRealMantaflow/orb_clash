@@ -20,7 +20,8 @@ class ShotgunProjectile extends PositionComponent
     this.speed = GameConfig.shotgunProjectileSpeed,
     this.maxDistance = GameConfig.shotgunMaxDistance,
     this.radius = GameConfig.shotgunProjectileRadius,
-  }) : _trailX = List<double>.filled(
+  }) : ownerId = owner.id,
+       _trailX = List<double>.filled(
          GameConfig.shotgunTrailLength,
          startPosition.x,
        ),
@@ -36,6 +37,7 @@ class ShotgunProjectile extends PositionComponent
        );
 
   final OrbEntity owner;
+  final int ownerId;
   final Polarity polarity;
   final double dirX;
   final double dirY;

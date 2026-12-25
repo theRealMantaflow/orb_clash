@@ -53,25 +53,29 @@ class KillFeedMessage {
   final bool isCrownEvent;
 }
 
-/// Final summary presented on the Victory / Eliminated overlay.
+/// Immutable final summary snapshot captured when a match ends.
 class MatchResult {
   const MatchResult({
     required this.isVictory,
     required this.wonByLastStanding,
     required this.timerExpired,
-    required this.rank,
+    required this.finalRank,
+    required this.peakScore,
+    required this.highScore,
+    required this.isNewHighScore,
     required this.knockouts,
     required this.timeSurvived,
-    required this.finalScore,
   });
 
   final bool isVictory;
   final bool wonByLastStanding;
   final bool timerExpired;
-  final int rank;
+  final int finalRank;
+  final int peakScore;
+  final int highScore;
+  final bool isNewHighScore;
   final int knockouts;
   final double timeSurvived;
-  final int finalScore;
 }
 
 /// Main Flame game coordinating the 16-player (1 player + 15 bots) arena,
@@ -99,6 +103,10 @@ class OrbitClashGame extends FlameGame {
   double _matchTimeRemaining = GameConfig.matchDuration;
   double _matchEndDelayTimer = 0.0;
   MatchResult? _pendingResult;
+
+  /// All-time best peak score across matches (ready for StorageService in Milestone 4).
+  int _highScore = 0;
+  int get highScore => _highScore;
 
   double _replenishTimer = 0.0;
   double _leaderboardTimer = 0.0;
@@ -183,6 +191,7 @@ class OrbitClashGame extends FlameGame {
       ),
       initialPolarity: Polarity.cyan,
       initialOrbCount: GameConfig.playerStartingOrbs,
+      immunityTimer: GameConfig.spawnImmunityDuration,
       onFireShotgun: _handleShotgunFire,
       onOrbCountChanged: (count) {
         if (identical(_player, newPlayer)) {
@@ -214,6 +223,7 @@ class OrbitClashGame extends FlameGame {
         turnAcceleration: GameConfig.bossTurnAcceleration,
         turnDeceleration: GameConfig.bossTurnDeceleration,
         initialOrbCount: GameConfig.bossStartingOrbs,
+        immunityTimer: GameConfig.spawnImmunityDuration,
         onFireShotgun: _handleShotgunFire,
       );
       world.add(boss);
@@ -253,6 +263,7 @@ class OrbitClashGame extends FlameGame {
         initialPolarity: _rng.nextBool() ? Polarity.cyan : Polarity.magenta,
         isBot: true,
         initialOrbCount: GameConfig.playerStartingOrbs,
+        immunityTimer: GameConfig.spawnImmunityDuration,
         onFireShotgun: _handleShotgunFire,
       );
       world.add(bot);
@@ -440,7 +451,10 @@ class OrbitClashGame extends FlameGame {
     if (zone == null) return;
 
     for (final entity in _entities) {
-      if (!entity.isAlive) continue;
+      if (!entity.isAlive || entity.isImmune) {
+        entity.zoneDamageTimer = 0.0;
+        continue;
+      }
 
       if (zone.isOutside(entity.position.x, entity.position.y)) {
         entity.zoneDamageTimer += dt;
@@ -462,7 +476,7 @@ class OrbitClashGame extends FlameGame {
               ),
             );
           } else {
-            _eliminateEntity(entity, killer: null, byZone: true);
+            eliminateEntity(entity, directKiller: null);
           }
         }
       } else {
@@ -486,14 +500,12 @@ class OrbitClashGame extends FlameGame {
     // Last survivor standing!
     if (alive <= 1) {
       _finishWithResult(
-        MatchResult(
+        _buildFrozenResult(
+          player: currentPlayer,
+          finalRank: 1,
           isVictory: true,
           wonByLastStanding: true,
           timerExpired: false,
-          rank: 1,
-          knockouts: currentPlayer.knockouts,
-          timeSurvived: currentPlayer.survivalTime,
-          finalScore: currentPlayer.score,
         ),
       );
       return;
@@ -505,20 +517,46 @@ class OrbitClashGame extends FlameGame {
         ..sort(_compareEntities);
       final int playerRank = ranked.indexOf(currentPlayer) + 1;
       _finishWithResult(
-        MatchResult(
+        _buildFrozenResult(
+          player: currentPlayer,
+          finalRank: playerRank,
           isVictory: playerRank == 1,
           wonByLastStanding: false,
           timerExpired: true,
-          rank: playerRank,
-          knockouts: currentPlayer.knockouts,
-          timeSurvived: currentPlayer.survivalTime,
-          finalScore: currentPlayer.score,
         ),
       );
     }
   }
 
+  MatchResult _buildFrozenResult({
+    required OrbEntity player,
+    required int finalRank,
+    required bool isVictory,
+    required bool wonByLastStanding,
+    required bool timerExpired,
+  }) {
+    player.syncPeakScore();
+    final bool isNewBest = player.peakScore > _highScore;
+    if (isNewBest) {
+      _highScore = player.peakScore;
+    }
+    return MatchResult(
+      isVictory: isVictory,
+      wonByLastStanding: wonByLastStanding,
+      timerExpired: timerExpired,
+      finalRank: finalRank,
+      peakScore: player.peakScore,
+      highScore: _highScore,
+      isNewHighScore: isNewBest,
+      knockouts: player.knockouts,
+      timeSurvived: player.survivalTime,
+    );
+  }
+
   void _finishWithResult(MatchResult result) {
+    // Freeze the first captured snapshot for this match so post-death effects
+    // can never overwrite it.
+    if (_pendingResult != null) return;
     _phase = MatchPhase.ending;
     _pendingResult = result;
     _matchEndDelayTimer = GameConfig.matchEndDelay;
@@ -782,77 +820,86 @@ class OrbitClashGame extends FlameGame {
         if (pairDistSq > maxReach * maxReach) continue;
 
         final bool opposite = a.polarity != b.polarity;
+        final bool eitherImmune = a.isImmune || b.isImmune;
+        bool knockedOut = false;
 
-        // 1. Ring Orb vs. Enemy Ring Orb.
-        for (int oi = 0; oi < a.orbitingOrbs.length; oi++) {
-          final orbA = a.orbitingOrbs[oi];
-          if (orbA.isDead) continue;
+        // While either entity has spawn immunity, skip all offensive clashes,
+        // steals, knockbacks, and KOs (keep soft core separation below).
+        if (!eitherImmune) {
+          // 1. Ring Orb vs. Enemy Ring Orb.
+          for (int oi = 0; oi < a.orbitingOrbs.length; oi++) {
+            final orbA = a.orbitingOrbs[oi];
+            if (orbA.isDead) continue;
 
-          for (int oj = 0; oj < b.orbitingOrbs.length; oj++) {
-            final orbB = b.orbitingOrbs[oj];
-            if (orbB.isDead) continue;
+            for (int oj = 0; oj < b.orbitingOrbs.length; oj++) {
+              final orbB = b.orbitingOrbs[oj];
+              if (orbB.isDead) continue;
 
-            final double dx = orbA.worldX - orbB.worldX;
-            final double dy = orbA.worldY - orbB.worldY;
-            final double hitDist = orbA.radius + orbB.radius + 4.0;
-            if (dx * dx + dy * dy <= hitDist * hitDist) {
-              final double mx = (orbA.worldX + orbB.worldX) * 0.5;
-              final double my = (orbA.worldY + orbB.worldY) * 0.5;
+              final double dx = orbA.worldX - orbB.worldX;
+              final double dy = orbA.worldY - orbB.worldY;
+              final double hitDist = orbA.radius + orbB.radius + 4.0;
+              if (dx * dx + dy * dy <= hitDist * hitDist) {
+                final double mx = (orbA.worldX + orbB.worldX) * 0.5;
+                final double my = (orbA.worldY + orbB.worldY) * 0.5;
 
-              if (opposite) {
-                orbA.isDead = true;
-                orbB.isDead = true;
-                world.add(
-                  SparkBurst(
-                    x: mx,
-                    y: my,
-                    primaryColor: a.polarity.color,
-                    secondaryColor: b.polarity.color,
-                    count: 10,
-                    random: _rng,
-                  ),
-                );
-                break;
-              } else if (a.stealCooldownRemaining <= 0 &&
-                  b.stealCooldownRemaining <= 0) {
-                final double speedA = a.velocity.length2;
-                final double speedB = b.velocity.length2;
-                final bool aSteals =
-                    speedA >= speedB && a.orbCount < GameConfig.maxOrbitOrbs;
-                final bool bSteals =
-                    !aSteals && b.orbCount < GameConfig.maxOrbitOrbs;
-
-                if (aSteals) {
-                  orbB.isDead = true;
-                  a.tryAddOrb(initialPop: 1.45);
-                  a.stealCooldownRemaining = GameConfig.stealCooldown;
-                  b.stealCooldownRemaining = GameConfig.stealCooldown;
-                  _spawnStealFeedback(mx, my, a.polarity.color);
-                  break;
-                } else if (bSteals) {
+                if (opposite) {
                   orbA.isDead = true;
-                  b.tryAddOrb(initialPop: 1.45);
-                  a.stealCooldownRemaining = GameConfig.stealCooldown;
-                  b.stealCooldownRemaining = GameConfig.stealCooldown;
-                  _spawnStealFeedback(mx, my, b.polarity.color);
+                  orbB.isDead = true;
+                  a.recordHitBy(b);
+                  b.recordHitBy(a);
+                  world.add(
+                    SparkBurst(
+                      x: mx,
+                      y: my,
+                      primaryColor: a.polarity.color,
+                      secondaryColor: b.polarity.color,
+                      count: 10,
+                      random: _rng,
+                    ),
+                  );
                   break;
+                } else if (a.stealCooldownRemaining <= 0 &&
+                    b.stealCooldownRemaining <= 0) {
+                  final double speedA = a.velocity.length2;
+                  final double speedB = b.velocity.length2;
+                  final bool aSteals =
+                      speedA >= speedB && a.orbCount < GameConfig.maxOrbitOrbs;
+                  final bool bSteals =
+                      !aSteals && b.orbCount < GameConfig.maxOrbitOrbs;
+
+                  if (aSteals) {
+                    orbB.isDead = true;
+                    b.recordHitBy(a);
+                    a.tryAddOrb(initialPop: 1.45);
+                    a.stealCooldownRemaining = GameConfig.stealCooldown;
+                    b.stealCooldownRemaining = GameConfig.stealCooldown;
+                    _spawnStealFeedback(mx, my, a.polarity.color);
+                    break;
+                  } else if (bSteals) {
+                    orbA.isDead = true;
+                    a.recordHitBy(b);
+                    b.tryAddOrb(initialPop: 1.45);
+                    a.stealCooldownRemaining = GameConfig.stealCooldown;
+                    b.stealCooldownRemaining = GameConfig.stealCooldown;
+                    _spawnStealFeedback(mx, my, b.polarity.color);
+                    break;
+                  }
                 }
               }
             }
           }
-        }
 
-        a.pruneDeadOrbs();
-        b.pruneDeadOrbs();
+          a.pruneDeadOrbs();
+          b.pruneDeadOrbs();
 
-        // 2. Ring Orb vs. Enemy Core.
-        bool knockedOut = false;
-        if (_checkRingVsCore(a, b, opposite)) {
-          knockedOut = true;
-        }
-        if (!knockedOut && a.isAlive && b.isAlive) {
-          if (_checkRingVsCore(b, a, opposite)) {
+          // 2. Ring Orb vs. Enemy Core.
+          if (_checkRingVsCore(a, b, opposite)) {
             knockedOut = true;
+          }
+          if (!knockedOut && a.isAlive && b.isAlive) {
+            if (_checkRingVsCore(b, a, opposite)) {
+              knockedOut = true;
+            }
           }
         }
 
@@ -881,9 +928,12 @@ class OrbitClashGame extends FlameGame {
       final double hitDist = orb.radius + target.radius;
       if (dx * dx + dy * dy <= hitDist * hitDist) {
         if (opposite) {
-          _eliminateEntity(target, killer: attacker);
+          target.recordHitBy(attacker);
+          eliminateEntity(target, directKiller: attacker);
           return true;
         } else {
+          target.recordHitBy(attacker);
+          attacker.recordHitBy(target);
           _triggerHarmlessBounce(
             attacker: attacker,
             target: target,
@@ -900,13 +950,15 @@ class OrbitClashGame extends FlameGame {
 
   void _resolveProjectileCollisions() {
     for (final proj in _projectiles) {
-      if (!proj.isActive) continue;
+      if (!proj.isActive || proj.owner.isImmune) continue;
       final double px = proj.position.x;
       final double py = proj.position.y;
       final double pr = proj.radius;
 
       for (final target in _entities) {
-        if (!target.isAlive || identical(target, proj.owner)) continue;
+        if (!target.isAlive || target.id == proj.ownerId || target.isImmune) {
+          continue;
+        }
 
         // Broad-phase check against target's max ring reach.
         final double tdx = target.position.x - px;
@@ -929,6 +981,7 @@ class OrbitClashGame extends FlameGame {
               orb.isDead = true;
               proj.isActive = false;
               proj.removeFromParent();
+              target.recordHitBy(proj.owner);
               target.pruneDeadOrbs();
               world.add(
                 SparkBurst(
@@ -954,8 +1007,10 @@ class OrbitClashGame extends FlameGame {
           proj.removeFromParent();
 
           if (opposite) {
-            _eliminateEntity(target, killer: proj.owner);
+            target.recordHitBy(proj.owner);
+            eliminateEntity(target, directKiller: proj.owner);
           } else {
+            target.recordHitBy(proj.owner);
             target.applyKnockback(
               proj.dirX,
               proj.dirY,
@@ -1052,22 +1107,51 @@ class OrbitClashGame extends FlameGame {
     );
   }
 
-  void _eliminateEntity(
-    OrbEntity target, {
-    required OrbEntity? killer,
-    bool byZone = false,
-  }) {
-    if (!target.isAlive) return;
+  /// Centralized elimination handler guaranteeing single KO credit, fair
+  /// last-hit attribution, Crown transfer, and frozen player [MatchResult].
+  void eliminateEntity(OrbEntity victim, {OrbEntity? directKiller}) {
+    if (!victim.isAlive || victim.isImmune) return;
+    victim.isAlive = false;
 
-    final double x = target.position.x;
-    final double y = target.position.y;
-    final Color primary = target.polarity.color;
-    final Color secondary = target.polarity.opposite.color;
-    final bool hadCrown = target.hasCrown;
-    final bool wasBoss = target.isBoss;
-    final int rank = _countAlive();
+    final double x = victim.position.x;
+    final double y = victim.position.y;
+    final Color primary = victim.polarity.color;
+    final Color secondary = victim.polarity.opposite.color;
+    final bool hadCrown = victim.hasCrown;
+    final bool wasBoss = victim.isBoss;
+    // victim.isAlive is already false, so alive + 1 is victim's exact placement.
+    final int rank = _countAlive() + 1;
 
-    target.eliminate(rank: rank);
+    final OrbEntity? killer =
+        (directKiller != null && directKiller.id != victim.id)
+        ? directKiller
+        : (victim.lastHitTimer > 0 && victim.lastHitBy?.id != victim.id
+              ? victim.lastHitBy
+              : null);
+    final bool byZoneKnock = directKiller == null && killer != null;
+
+    // Apply killer credit and peakScore BEFORE freezing any MatchResult.
+    if (killer != null) {
+      killer.knockouts += 1;
+      killer.syncPeakScore();
+    }
+
+    // Freeze the player's MatchResult snapshot BEFORE clearing orbitingOrbs,
+    // spawning explosion orbs, or recalculating the live leaderboard.
+    final currentPlayer = _player;
+    final bool isPlayerEliminated =
+        currentPlayer != null && victim.id == currentPlayer.id;
+    final MatchResult? frozenPlayerResult = isPlayerEliminated
+        ? _buildFrozenResult(
+            player: currentPlayer,
+            finalRank: rank,
+            isVictory: false,
+            wonByLastStanding: false,
+            timerExpired: false,
+          )
+        : null;
+
+    victim.eliminate(rank: rank);
 
     // Transfer Crown buff (+15% speed) to killer if victim held a Crown.
     bool transferredCrown = false;
@@ -1090,10 +1174,6 @@ class OrbitClashGame extends FlameGame {
       );
     }
 
-    if (killer != null) {
-      killer.knockouts++;
-    }
-
     // Drop 14 loose orbs for Boss Giants, 8 for regular cores.
     final int dropCount = wasBoss
         ? GameConfig.bossKnockoutLooseOrbCount
@@ -1104,7 +1184,7 @@ class OrbitClashGame extends FlameGame {
       RippleEffect(
         centerX: x,
         centerY: y,
-        startRadius: target.radius * 0.8,
+        startRadius: victim.radius * 0.8,
         endRadius: wasBoss ? 195.0 : 155.0,
         color: hadCrown ? const Color(0xFFFFD54F) : primary,
         duration: 0.48,
@@ -1115,7 +1195,7 @@ class OrbitClashGame extends FlameGame {
       RippleEffect(
         centerX: x,
         centerY: y,
-        startRadius: target.radius * 0.4,
+        startRadius: victim.radius * 0.4,
         endRadius: 115.0,
         color: const Color(0xFFFFFFFF),
         duration: 0.30,
@@ -1138,38 +1218,46 @@ class OrbitClashGame extends FlameGame {
       ),
     );
 
-    // Kill feed message.
-    if (byZone) {
+    // Accurate kill feed message.
+    if (killer == null) {
       _postKillFeed(
-        identical(target, _player)
+        isPlayerEliminated
             ? 'The zone drained you!'
-            : '${target.name} fell to the zone',
+            : '${victim.name} fell to the zone',
         accentColor: GameConfig.zoneEdgeColor,
       );
-    } else if (killer != null) {
+    } else {
       final bool playerKill = identical(killer, _player);
-      final bool playerDied = identical(target, _player);
       if (transferredCrown) {
         _postKillFeed(
           playerKill
-              ? 'You claimed ${target.name}\'s Crown!'
-              : '${killer.name} claimed ${target.name}\'s Crown!',
+              ? 'You claimed ${victim.name}\'s Crown!'
+              : '${killer.name} claimed ${victim.name}\'s Crown!',
           accentColor: const Color(0xFFFFD54F),
           isCrownEvent: true,
         );
-      } else if (playerKill) {
+      } else if (byZoneKnock) {
         _postKillFeed(
-          'You popped ${target.name}!',
+          playerKill
+              ? 'You knocked ${victim.name} into the zone!'
+              : (isPlayerEliminated
+                    ? '${killer.name} knocked you into the zone!'
+                    : '${killer.name} knocked ${victim.name} into the zone'),
           accentColor: killer.polarity.color,
         );
-      } else if (playerDied) {
+      } else if (playerKill) {
+        _postKillFeed(
+          'You popped ${victim.name}!',
+          accentColor: killer.polarity.color,
+        );
+      } else if (isPlayerEliminated) {
         _postKillFeed(
           '${killer.name} popped you!',
           accentColor: GameConfig.neonMagenta,
         );
       } else {
         _postKillFeed(
-          '${killer.name} popped ${target.name}',
+          '${killer.name} popped ${victim.name}',
           accentColor: killer.polarity.color,
         );
       }
@@ -1178,21 +1266,10 @@ class OrbitClashGame extends FlameGame {
     aliveCountNotifier.value = _countAlive();
     _refreshLeaderboard();
 
-    final currentPlayer = _player;
-    if (currentPlayer != null && identical(target, currentPlayer)) {
+    if (frozenPlayerResult != null) {
       hasCrownNotifier.value = false;
       shotgunHeldNotifier.value = false;
-      _finishWithResult(
-        MatchResult(
-          isVictory: false,
-          wonByLastStanding: false,
-          timerExpired: false,
-          rank: rank,
-          knockouts: currentPlayer.knockouts,
-          timeSurvived: currentPlayer.survivalTime,
-          finalScore: currentPlayer.score,
-        ),
-      );
+      _finishWithResult(frozenPlayerResult);
     }
   }
 

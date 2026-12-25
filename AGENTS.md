@@ -8,6 +8,7 @@
 
 ## Game Objectives & Match Rules
 - **Primary Goal:** Outlast 15 AI bots in a 90-second shrinking-zone arena—win by being the **last survivor standing** OR holding **Rank #1 on the live leaderboard** when the 90-second timer reaches 0.
+- **Spawn Immunity:** All entities start each match with 1.5 seconds of spawn immunity (cannot be knocked out, lose orbs in clashes/steals, or take danger-zone drain, while still free to move and collect loose orbs).
 - **Growth & Survival Loop:** Collect loose floor orbs matching your current polarity to build a protective spinning ring (up to 24 orbs), steal matching orbs from rivals, and stay inside the shrinking safe zone (stepping outside drains 1 orb per second and eliminates entities at 0 orbs).
 - **Combat Objective:** Eliminate rival bots by hitting their center core with an **opposite-polarity** orbiting orb or Ring Shotgun projectile. Knockouts drop a burst of mixed Cyan/Magenta orbs and boost leaderboard score.
 - **Boss Crown Objective:** Defeating a slower, high-orb **Boss Giant** drops a massive loot shower (14 orbs) and transfers the **Crown buff (+15% movement speed)** to the killer, making them the top target for remaining hunters.
@@ -21,7 +22,7 @@
   - `Polarity.magenta` (`#FF00AA`)
 - Controls (Landscape Two-Thumb):
   - Left 65% of screen: Floating virtual joystick to steer the player core smoothly with light inertia.
-  - Bottom-right Button 1 (Tap): **FLIP** — instantly switches player core and orbiting ring between Cyan and Magenta (0.25s cooldown).
+  - Bottom-right Button 1 (Tap): **FLIP** — instantly switches player core and orbiting ring between Cyan and Magenta (0.6s cooldown).
   - Bottom-right Button 2 (Hold & Release): **SHOTGUN** — holding expands orbital ring radius 2.0x and reduces movement speed by 35%; releasing fires ALL orbiting orbs radially outward as fast projectiles (leaving the ring empty).
 - Collision Matrix (Applies to Player and Bots):
   - **Loose Floor Orb pickup:** Entities automatically magnetize and collect loose orbs matching their CURRENT polarity. Opposite-polarity loose orbs are ignored/gently nudged.

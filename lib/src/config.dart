@@ -123,7 +123,8 @@ abstract final class GameConfig {
   static const double knockoutScatterMaxSpeed = 410.0;
 
   // Cooldowns & animation timings
-  static const double flipCooldown = 0.25;
+  static const double flipCooldown = 0.6;
+  static const double spawnImmunityDuration = 1.5;
   static const double flipFlashDuration = 0.22;
   static const double eyeLookLerpSpeed = 14.0;
 

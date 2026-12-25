@@ -392,14 +392,14 @@ class MatchEndOverlay extends StatelessWidget {
             ? (result.wonByLastStanding
                   ? 'LAST ORB STANDING'
                   : '#1 ON THE LEADERBOARD')
-            : 'FINISHED #${result.rank} OF ${GameConfig.totalCompetitors}';
+            : 'FINISHED #${result.finalRank} OF ${GameConfig.totalCompetitors}';
 
         return Container(
           color: const Color(0x99060811),
           alignment: Alignment.center,
           child: Container(
-            width: 340,
-            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 22),
+            width: 382,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
             decoration: BoxDecoration(
               color: GameConfig.backgroundColor.withValues(alpha: 0.95),
               borderRadius: BorderRadius.circular(22),
@@ -435,17 +435,50 @@ class MatchEndOverlay extends StatelessWidget {
                     letterSpacing: 1.4,
                   ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
+                if (result.isNewHighScore) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x33FFD54F),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFFFD54F),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Text(
+                      'NEW BEST',
+                      style: GoogleFonts.orbitron(
+                        color: const Color(0xFFFFD54F),
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.4,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _EndStatTile(label: 'RANK', value: '#${result.rank}'),
+                    _EndStatTile(label: 'RANK', value: '#${result.finalRank}'),
+                    _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
+                    _EndStatTile(
+                      label: 'HIGH SCORE',
+                      value: '${result.highScore}',
+                      valueColor: result.isNewHighScore
+                          ? const Color(0xFFFFD54F)
+                          : Colors.white,
+                    ),
                     _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
                     _EndStatTile(
                       label: 'SURVIVED',
                       value: _formatSurvived(result.timeSurvived),
                     ),
-                    _EndStatTile(label: 'SCORE', value: '${result.finalScore}'),
                   ],
                 ),
                 const SizedBox(height: 20),
@@ -484,10 +517,15 @@ class MatchEndOverlay extends StatelessWidget {
 }
 
 class _EndStatTile extends StatelessWidget {
-  const _EndStatTile({required this.label, required this.value});
+  const _EndStatTile({
+    required this.label,
+    required this.value,
+    this.valueColor = Colors.white,
+  });
 
   final String label;
   final String value;
+  final Color valueColor;
 
   @override
   Widget build(BuildContext context) {
@@ -497,7 +535,7 @@ class _EndStatTile extends StatelessWidget {
         Text(
           value,
           style: GoogleFonts.orbitron(
-            color: Colors.white,
+            color: valueColor,
             fontSize: 16,
             fontWeight: FontWeight.w800,
           ),

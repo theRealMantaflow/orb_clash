@@ -19,7 +19,10 @@ typedef ShotgunFireCallback = void Function(
 /// The circular Player or Bot core with glowing polarity aura, spinning
 /// orbital ring, expressive cartoon eyes, optional golden Crown, and shotgun.
 class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
+  static int _nextId = 1;
+
   OrbEntity({
+    int? id,
     required Vector2 startPosition,
     required this.name,
     Polarity initialPolarity = Polarity.cyan,
@@ -31,9 +34,11 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     this.turnAcceleration = GameConfig.moveAcceleration,
     this.turnDeceleration = GameConfig.moveDeceleration,
     int initialOrbCount = GameConfig.playerStartingOrbs,
+    this.immunityTimer = GameConfig.spawnImmunityDuration,
     this.onFireShotgun,
     this.onOrbCountChanged,
-  }) : _polarity = initialPolarity,
+  }) : id = id ?? _nextId++,
+       _polarity = initialPolarity,
        spawnPosition = startPosition.clone(),
        _baseOrbitRadius = radius + 32.0,
        _localCenter = ui.Offset(radius, radius),
@@ -77,6 +82,7 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     }
   }
 
+  final int id;
   final String name;
   final double radius;
   final bool isBot;
@@ -105,13 +111,37 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
 
   bool hasCrown;
   int knockouts = 0;
+  int peakScore = 0;
   double survivalTime = 0.0;
   int? finalRank;
   double zoneDamageTimer = 0.0;
   double zoneHurtFlash = 0.0;
 
+  /// Last rival entity to interact offensively with this entity (for fair KOs).
+  OrbEntity? lastHitBy;
+  double lastHitTimer = 0.0;
+
+  /// Remaining spawn immunity time in seconds.
+  double immunityTimer;
+  bool get isImmune => immunityTimer > 0.0;
+
   /// Leaderboard ranking value (orb count + knockouts).
   int get score => orbCount + knockouts;
+
+  /// Updates [peakScore] if the current score is higher.
+  void syncPeakScore() {
+    final int currentScore = score;
+    if (currentScore > peakScore) {
+      peakScore = currentScore;
+    }
+  }
+
+  /// Records an offensive interaction from [attacker] for last-hit KO credit.
+  void recordHitBy(OrbEntity attacker, {double duration = 5.0}) {
+    if (attacker.id == id) return;
+    lastHitBy = attacker;
+    lastHitTimer = duration;
+  }
 
   Polarity _polarity;
   Polarity get polarity => _polarity;
@@ -252,6 +282,21 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   final ui.Paint _zoneHurtPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 5.0;
+  final ui.Paint _shieldFillPaint = ui.Paint()
+    ..style = ui.PaintingStyle.fill;
+  final ui.Paint _shieldOuterPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 10.0;
+  final ui.Paint _shieldInnerPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 3.5;
+  final ui.Paint _shieldArcPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 5.0
+    ..strokeCap = ui.StrokeCap.round;
+  final ui.Paint _shieldOrbPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 2.5;
 
   void _buildNamePainter() {
     final textSpan = painting.TextSpan(
@@ -292,6 +337,7 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
       orb.worldY = position.y + oy;
       orbitingOrbs.add(orb);
     }
+    syncPeakScore();
     if (notify) {
       onOrbCountChanged?.call(orbitingOrbs.length);
     }
@@ -314,6 +360,7 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     orb.worldX = position.x + ox;
     orb.worldY = position.y + oy;
     orbitingOrbs.add(orb);
+    syncPeakScore();
     onOrbCountChanged?.call(orbitingOrbs.length);
     return true;
   }
@@ -410,6 +457,8 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     isAlive = false;
     finalRank = rank;
     hasCrown = false;
+    lastHitBy = null;
+    lastHitTimer = 0.0;
     _isChargingShotgun = false;
     _velocity.setZero();
     _moveInput.setZero();
@@ -425,6 +474,17 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     if (!isAlive) return;
 
     survivalTime += dt;
+
+    if (immunityTimer > 0.0) {
+      immunityTimer = math.max(0.0, immunityTimer - dt);
+    }
+
+    if (lastHitTimer > 0) {
+      lastHitTimer = math.max(0.0, lastHitTimer - dt);
+      if (lastHitTimer == 0.0) {
+        lastHitBy = null;
+      }
+    }
 
     if (_flipCooldownRemaining > 0) {
       _flipCooldownRemaining = math.max(0.0, _flipCooldownRemaining - dt);
@@ -615,18 +675,59 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     canvas.drawCircle(center, _currentOrbitRadius, _ringGlowPaint);
     canvas.drawCircle(center, _currentOrbitRadius, _ringGuidePaint);
 
+    // Precompute full-entity spawn immunity forcefield state once per frame.
+    double shieldRadius = 0.0;
+    if (isImmune) {
+      shieldRadius = math.max(radius + 24.0, _currentOrbitRadius + 18.0);
+      final bool expiring = immunityTimer <= 0.5;
+      final double alphaScale = expiring
+          ? ((((_pulseTime * 28.0).floor() & 1) == 0) ? 1.0 : 0.22)
+          : (0.90 + 0.10 * math.sin(_pulseTime * 5.0));
+
+      _shieldFillPaint.color = const ui.Color(0xFFFFE066).withValues(
+        alpha: 0.16 * alphaScale,
+      );
+      _shieldOuterPaint.color = const ui.Color(0xFFFFD700).withValues(
+        alpha: 0.38 * alphaScale,
+      );
+      _shieldInnerPaint.color = const ui.Color(0xFFFFFFFF).withValues(
+        alpha: 0.95 * alphaScale,
+      );
+      _shieldArcPaint.color = const ui.Color(0xFFFFF3B0).withValues(
+        alpha: 0.95 * alphaScale,
+      );
+      _shieldOrbPaint.color = const ui.Color(0xFFFFFFFF).withValues(
+        alpha: 0.92 * alphaScale,
+      );
+
+      // Tinted forcefield barrier fill behind orbs & core.
+      canvas.drawCircle(center, shieldRadius, _shieldFillPaint);
+    }
+
     // 4. Orbiting orbs around the ring (reuses cached local offsets from update).
+    final double orbChargeScale = _isChargingShotgun
+        ? (1.0 + 0.18 * chargePulse)
+        : 1.0;
     for (int i = 0; i < orbitingOrbs.length; i++) {
       final orb = orbitingOrbs[i];
+      final double ox = center.dx + orb.localOffsetX;
+      final double oy = center.dy + orb.localOffsetY;
       orb.renderLocal(
         canvas,
         coreCenter: center,
-        localX: center.dx + orb.localOffsetX,
-        localY: center.dy + orb.localOffsetY,
+        localX: ox,
+        localY: oy,
         isCyan: isCyan,
         isCharging: _isChargingShotgun,
         chargePulse: chargePulse,
       );
+      if (isImmune) {
+        final double orbShieldR =
+            orb.radius * orb.popScale * orbChargeScale + 4.0;
+        if (orbShieldR > 4.0) {
+          canvas.drawCircle(ui.Offset(ox, oy), orbShieldR, _shieldOrbPaint);
+        }
+      }
     }
 
     // 5. Main spherical body using cached per-entity radial shader.
@@ -646,7 +747,30 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     canvas.drawCircle(center, radius + 1.0, _rimGlowPaint);
     canvas.drawCircle(center, radius - 1.0, _rimPaint);
 
-    // 7. Danger-zone tick red flash.
+    // 7. Full-entity spawn immunity outer rim + 3 spinning energy arcs.
+    if (isImmune) {
+      canvas.drawCircle(center, shieldRadius, _shieldOuterPaint);
+      canvas.drawCircle(center, shieldRadius, _shieldInnerPaint);
+
+      const double sweepRad = 50.0 * math.pi / 180.0;
+      const double stepRad = (math.pi * 2.0) / 3.0;
+      final double baseAngle = _pulseTime * 2.8;
+      final arcRect = ui.Rect.fromCircle(
+        center: center,
+        radius: shieldRadius + 4.0,
+      );
+      for (int i = 0; i < 3; i++) {
+        canvas.drawArc(
+          arcRect,
+          baseAngle + stepRad * i,
+          sweepRad,
+          false,
+          _shieldArcPaint,
+        );
+      }
+    }
+
+    // 8. Danger-zone tick red flash.
     if (zoneHurtFlash > 0) {
       final double alpha = (zoneHurtFlash / 0.3).clamp(0.0, 1.0) * 0.85;
       _zoneHurtPaint.color = GameConfig.zoneEdgeColor.withValues(alpha: alpha);
