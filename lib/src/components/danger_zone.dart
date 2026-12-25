@@ -27,18 +27,47 @@ class DangerZone extends Component {
   );
 
   final ui.Path _overlayPath = ui.Path()..fillType = ui.PathFillType.evenOdd;
+  final ui.Path _dashPath = ui.Path();
   final ui.Paint _tintPaint = ui.Paint()..style = ui.PaintingStyle.fill;
-  final ui.Paint _edgeGlowPaint = ui.Paint()
+  final ui.Paint _edgeOuterGlowPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 14.0
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 12.0);
+    ..strokeWidth = 22.0;
+  final ui.Paint _edgeMidGlowPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 10.0;
   final ui.Paint _edgeCorePaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 3.5;
+    ..strokeWidth = 3.5
+    ..color = GameConfig.zoneEdgeColor;
   final ui.Paint _dashPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 2.0
-    ..strokeCap = ui.StrokeCap.round;
+    ..strokeCap = ui.StrokeCap.round
+    ..color = GameConfig.zoneEdgeColor.withValues(alpha: 0.32);
+
+  // Precomputed quantized pulse palettes (zero per-frame Color allocations).
+  static const int _pulseSteps = 16;
+  static final List<ui.Color> _tintPulseColors = List<ui.Color>.generate(
+    _pulseSteps,
+    (i) {
+      final double pulse = 0.85 + 0.15 * (i / (_pulseSteps - 1));
+      return GameConfig.zoneTintColor.withValues(alpha: 0.25 + 0.06 * pulse);
+    },
+  );
+  static final List<ui.Color> _outerGlowColors = List<ui.Color>.generate(
+    _pulseSteps,
+    (i) {
+      final double pulse = 0.85 + 0.15 * (i / (_pulseSteps - 1));
+      return GameConfig.zoneEdgeColor.withValues(alpha: 0.16 * pulse);
+    },
+  );
+  static final List<ui.Color> _midGlowColors = List<ui.Color>.generate(
+    _pulseSteps,
+    (i) {
+      final double pulse = 0.85 + 0.15 * (i / (_pulseSteps - 1));
+      return GameConfig.zoneEdgeColor.withValues(alpha: 0.32 * pulse);
+    },
+  );
 
   /// Progress from 0.0 (start) to 1.0 (fully shrunk).
   double get shrinkProgress =>
@@ -55,6 +84,15 @@ class DangerZone extends Component {
     final double dx = x - _centerX;
     final double dy = y - _centerY;
     return (dx * dx + dy * dy) > (currentRadius * currentRadius);
+  }
+
+  /// Allocation-light, sqrt-free check for whether `(x, y)` is outside the
+  /// safe circle shrunk by [innerMargin] (positive margin pulls boundary inward).
+  bool isOutsideWithMargin(double x, double y, double innerMargin) {
+    final double r = math.max(0.0, currentRadius - innerMargin);
+    final double dx = x - _centerX;
+    final double dy = y - _centerY;
+    return (dx * dx + dy * dy) > (r * r);
   }
 
   /// Signed distance from the safe circle edge (negative inside, positive outside).
@@ -83,36 +121,29 @@ class DangerZone extends Component {
       ui.Rect.fromCircle(center: _center, radius: currentRadius),
     );
 
-    final double pulse = 0.85 + 0.15 * math.sin(_pulseTime * 3.8);
-    _tintPaint.color = GameConfig.zoneTintColor.withValues(
-      alpha: 0.25 + 0.06 * pulse,
-    );
+    final int idx =
+        (((0.5 + 0.5 * math.sin(_pulseTime * 3.8)) * (_pulseSteps - 1)).round())
+            .clamp(0, _pulseSteps - 1);
+    _tintPaint.color = _tintPulseColors[idx];
     canvas.drawPath(_overlayPath, _tintPaint);
 
-    // Glowing crimson safe boundary.
-    _edgeGlowPaint.color = GameConfig.zoneEdgeColor.withValues(
-      alpha: 0.55 * pulse,
-    );
-    canvas.drawCircle(_center, currentRadius, _edgeGlowPaint);
-
-    _edgeCorePaint.color = GameConfig.zoneEdgeColor.withValues(alpha: 0.95);
+    // Layered translucent crimson safe boundary (no MaskFilter.blur).
+    _edgeOuterGlowPaint.color = _outerGlowColors[idx];
+    _edgeMidGlowPaint.color = _midGlowColors[idx];
+    canvas.drawCircle(_center, currentRadius, _edgeOuterGlowPaint);
+    canvas.drawCircle(_center, currentRadius, _edgeMidGlowPaint);
     canvas.drawCircle(_center, currentRadius, _edgeCorePaint);
 
-    // Subtle inner warning dashes just inside the edge.
+    // Batch all 48 inner warning dashes into a single Path (1 draw call).
     const int dashCount = 48;
     const double arcStep = (math.pi * 2.0) / dashCount;
     final double innerR = math.max(12.0, currentRadius - 12.0);
     final rect = ui.Rect.fromCircle(center: _center, radius: innerR);
     final double rot = _pulseTime * 0.08;
-    _dashPaint.color = GameConfig.zoneEdgeColor.withValues(alpha: 0.32);
+    _dashPath.reset();
     for (int i = 0; i < dashCount; i++) {
-      canvas.drawArc(
-        rect,
-        rot + i * arcStep,
-        arcStep * 0.42,
-        false,
-        _dashPaint,
-      );
+      _dashPath.addArc(rect, rot + i * arcStep, arcStep * 0.42);
     }
+    canvas.drawPath(_dashPath, _dashPaint);
   }
 }

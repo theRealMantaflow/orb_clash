@@ -90,6 +90,7 @@ class OrbitClashGame extends FlameGame {
   OrbEntity? get player => _player;
 
   final List<OrbEntity> _entities = [];
+  final List<OrbEntity> _aliveScratch = [];
   final List<BotController> _botControllers = [];
   final List<LooseOrb> _looseOrbs = [];
   final List<ShotgunProjectile> _projectiles = [];
@@ -411,10 +412,10 @@ class OrbitClashGame extends FlameGame {
     // 6. Check victory / time-up conditions.
     _checkMatchEndConditions();
 
-    // 7. Throttled leaderboard refresh (~4 Hz) & flip cooldown notifier.
+    // 7. Throttled leaderboard refresh (5 Hz) & flip cooldown notifier.
     // Camera tracking is handled directly by Flame's `camera.follow(player)`.
     _leaderboardTimer += dt;
-    if (_leaderboardTimer >= 0.25) {
+    if (_leaderboardTimer >= 0.20) {
       _leaderboardTimer = 0.0;
       _refreshLeaderboard();
     }
@@ -426,7 +427,7 @@ class OrbitClashGame extends FlameGame {
             0.0,
             1.0,
           );
-      if ((progress - _lastReportedCooldown).abs() > 0.01 ||
+      if ((progress - _lastReportedCooldown).abs() > 0.05 ||
           (progress == 0.0 && _lastReportedCooldown != 0.0)) {
         _lastReportedCooldown = progress;
         flipCooldownProgressNotifier.value = progress;
@@ -543,12 +544,37 @@ class OrbitClashGame extends FlameGame {
   }
 
   void _refreshLeaderboard() {
-    final sorted = _entities.where((e) => e.isAlive).toList()
-      ..sort(_compareEntities);
-    final int take = math.min(5, sorted.length);
+    _aliveScratch.clear();
+    for (int i = 0; i < _entities.length; i++) {
+      final e = _entities[i];
+      if (e.isAlive) _aliveScratch.add(e);
+    }
+    _aliveScratch.sort(_compareEntities);
+
+    final int take = math.min(5, _aliveScratch.length);
+    final prev = leaderboardNotifier.value;
+    bool changed = prev.length != take;
+    if (!changed) {
+      for (int i = 0; i < take; i++) {
+        final e = _aliveScratch[i];
+        final p = prev[i];
+        if (p.name != e.name ||
+            p.score != e.score ||
+            p.orbCount != e.orbCount ||
+            p.knockouts != e.knockouts ||
+            p.polarity != e.polarity ||
+            p.hasCrown != e.hasCrown ||
+            p.isPlayer != identical(e, _player)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+
     final entries = <LeaderboardEntry>[];
     for (int i = 0; i < take; i++) {
-      final e = sorted[i];
+      final e = _aliveScratch[i];
       entries.add(
         LeaderboardEntry(
           name: e.name,
@@ -583,11 +609,10 @@ class OrbitClashGame extends FlameGame {
     final zone = _dangerZone;
     if (zone == null) return;
 
-    // Reclaim loose orbs left far outside the shrinking Danger Zone so the
-    // active safe circle always stays populated and balanced.
+    // Reclaim loose orbs left far outside the shrinking Danger Zone (sqrt-free).
     for (final orb in _looseOrbs) {
       if (orb.isCollected || orb.isRemoved) continue;
-      if (zone.signedDistanceFromEdge(orb.position.x, orb.position.y) > 140.0) {
+      if (zone.isOutsideWithMargin(orb.position.x, orb.position.y, -140.0)) {
         orb.isCollected = true;
         orb.removeFromParent();
       }
@@ -740,10 +765,21 @@ class OrbitClashGame extends FlameGame {
     for (int i = 0; i < _entities.length; i++) {
       final a = _entities[i];
       if (!a.isAlive) continue;
+      final double ax = a.position.x;
+      final double ay = a.position.y;
+      final double reachA = a.maxCollisionRadius;
 
       for (int j = i + 1; j < _entities.length; j++) {
         final b = _entities[j];
         if (!b.isAlive) continue;
+
+        // Broad-phase distance-squared rejection: skips ~95% of entity pairs
+        // before touching any orbiting orb or core collision loops.
+        final double pairDx = b.position.x - ax;
+        final double pairDy = b.position.y - ay;
+        final double pairDistSq = pairDx * pairDx + pairDy * pairDy;
+        final double maxReach = reachA + b.maxCollisionRadius + 6.0;
+        if (pairDistSq > maxReach * maxReach) continue;
 
         final bool opposite = a.polarity != b.polarity;
 
@@ -822,14 +858,11 @@ class OrbitClashGame extends FlameGame {
 
         // 3. Soft Core vs. Core separation.
         if (!knockedOut && a.isAlive && b.isAlive) {
-          final double dx = b.position.x - a.position.x;
-          final double dy = b.position.y - a.position.y;
           final double minDist = a.radius + b.radius + 4.0;
-          final double distSq = dx * dx + dy * dy;
-          if (distSq > 0.001 && distSq < minDist * minDist) {
-            final double dist = math.sqrt(distSq);
-            final double nx = dx / dist;
-            final double ny = dy / dist;
+          if (pairDistSq > 0.001 && pairDistSq < minDist * minDist) {
+            final double dist = math.sqrt(pairDistSq);
+            final double nx = pairDx / dist;
+            final double ny = pairDy / dist;
             final double overlap = (minDist - dist) * 0.5;
             a.position.x -= nx * overlap;
             a.position.y -= ny * overlap;
@@ -870,45 +903,53 @@ class OrbitClashGame extends FlameGame {
       if (!proj.isActive) continue;
       final double px = proj.position.x;
       final double py = proj.position.y;
+      final double pr = proj.radius;
 
       for (final target in _entities) {
         if (!target.isAlive || identical(target, proj.owner)) continue;
 
+        // Broad-phase check against target's max ring reach.
+        final double tdx = target.position.x - px;
+        final double tdy = target.position.y - py;
+        final double targetDistSq = tdx * tdx + tdy * tdy;
+        final double maxReach = target.maxCollisionRadius + pr + 4.0;
+        if (targetDistSq > maxReach * maxReach) continue;
+
         final bool opposite = proj.polarity != target.polarity;
 
-        // 1. Projectile vs. enemy ring orbs.
-        for (int i = 0; i < target.orbitingOrbs.length; i++) {
-          final orb = target.orbitingOrbs[i];
-          if (orb.isDead) continue;
-          final double dx = px - orb.worldX;
-          final double dy = py - orb.worldY;
-          final double hitDist = proj.radius + orb.radius + 3.0;
-          if (dx * dx + dy * dy <= hitDist * hitDist && opposite) {
-            orb.isDead = true;
-            proj.isActive = false;
-            proj.removeFromParent();
-            target.pruneDeadOrbs();
-            world.add(
-              SparkBurst(
-                x: (px + orb.worldX) * 0.5,
-                y: (py + orb.worldY) * 0.5,
-                primaryColor: proj.polarity.color,
-                secondaryColor: target.polarity.color,
-                count: 11,
-                random: _rng,
-              ),
-            );
-            break;
+        // 1. Projectile vs. enemy ring orbs (only opposite polarity interacts).
+        if (opposite) {
+          for (int i = 0; i < target.orbitingOrbs.length; i++) {
+            final orb = target.orbitingOrbs[i];
+            if (orb.isDead) continue;
+            final double dx = px - orb.worldX;
+            final double dy = py - orb.worldY;
+            final double hitDist = pr + orb.radius + 3.0;
+            if (dx * dx + dy * dy <= hitDist * hitDist) {
+              orb.isDead = true;
+              proj.isActive = false;
+              proj.removeFromParent();
+              target.pruneDeadOrbs();
+              world.add(
+                SparkBurst(
+                  x: (px + orb.worldX) * 0.5,
+                  y: (py + orb.worldY) * 0.5,
+                  primaryColor: proj.polarity.color,
+                  secondaryColor: target.polarity.color,
+                  count: 11,
+                  random: _rng,
+                ),
+              );
+              break;
+            }
           }
         }
 
         if (!proj.isActive) break;
 
-        // 2. Projectile vs. enemy core.
-        final double dx = target.position.x - px;
-        final double dy = target.position.y - py;
-        final double coreHitDist = proj.radius + target.radius;
-        if (dx * dx + dy * dy <= coreHitDist * coreHitDist) {
+        // 2. Projectile vs. enemy core (reuses targetDistSq).
+        final double coreHitDist = pr + target.radius;
+        if (targetDistSq <= coreHitDist * coreHitDist) {
           proj.isActive = false;
           proj.removeFromParent();
 

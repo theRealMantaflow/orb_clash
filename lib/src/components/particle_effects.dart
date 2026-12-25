@@ -2,9 +2,10 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flame/components.dart';
+import 'package:flame/game.dart';
 
 /// Lightweight expanding neon ripple ring for bounces, steals, flips, and KOs.
-class RippleEffect extends Component {
+class RippleEffect extends Component with HasGameReference<FlameGame> {
   RippleEffect({
     required this.centerX,
     required this.centerY,
@@ -39,6 +40,16 @@ class RippleEffect extends Component {
     final double t = (_elapsed / duration).clamp(0.0, 1.0);
     final double eased = 1.0 - (1.0 - t) * (1.0 - t);
     final double radius = startRadius + (endRadius - startRadius) * eased;
+
+    final ui.Rect vis = game.camera.visibleWorldRect;
+    final double pad = radius + strokeWidth;
+    if (centerX + pad < vis.left ||
+        centerX - pad > vis.right ||
+        centerY + pad < vis.top ||
+        centerY - pad > vis.bottom) {
+      return;
+    }
+
     final double alpha = (1.0 - t) * 0.88;
 
     _paint
@@ -50,7 +61,7 @@ class RippleEffect extends Component {
 }
 
 /// Allocation-light radial spark burst for orb shatters, steals, and knockouts.
-class SparkBurst extends Component {
+class SparkBurst extends Component with HasGameReference<FlameGame> {
   SparkBurst({
     required double x,
     required double y,
@@ -63,7 +74,10 @@ class SparkBurst extends Component {
     double maxSize = 5.5,
     this.duration = 0.38,
     math.Random? random,
-  }) : secondaryColor = secondaryColor ?? primaryColor,
+  }) : _originX = x,
+       _originY = y,
+       _maxReach = maxSpeed * duration + maxSize,
+       secondaryColor = secondaryColor ?? primaryColor,
        _count = count,
        _px = List<double>.filled(count, x),
        _py = List<double>.filled(count, y),
@@ -84,6 +98,9 @@ class SparkBurst extends Component {
     }
   }
 
+  final double _originX;
+  final double _originY;
+  final double _maxReach;
   final ui.Color primaryColor;
   final ui.Color secondaryColor;
   final int _count;
@@ -117,6 +134,14 @@ class SparkBurst extends Component {
 
   @override
   void render(ui.Canvas canvas) {
+    final ui.Rect vis = game.camera.visibleWorldRect;
+    if (_originX + _maxReach < vis.left ||
+        _originX - _maxReach > vis.right ||
+        _originY + _maxReach < vis.top ||
+        _originY - _maxReach > vis.bottom) {
+      return;
+    }
+
     final double t = (_elapsed / duration).clamp(0.0, 1.0);
     final double alpha = 1.0 - t * t;
     final double shrink = 1.0 - t * 0.65;

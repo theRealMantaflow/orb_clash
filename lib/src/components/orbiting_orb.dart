@@ -22,25 +22,74 @@ class OrbitingOrb {
   double worldX = 0.0;
   double worldY = 0.0;
 
+  /// Cached local-space offset relative to the owning entity's center so
+  /// render() avoids recomputing cos/sin every frame.
+  double localOffsetX = 0.0;
+  double localOffsetY = 0.0;
+
   /// Visual spawn/collect scale (0 -> 1 with slight overshoot feel).
   double popScale;
 
   /// Set true when marked shattered in the current collision pass.
   bool isDead = false;
 
-  static final ui.Paint _glowPaint = ui.Paint()
-    ..style = ui.PaintingStyle.fill
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 7.0);
-  static final ui.Paint _bodyPaint = ui.Paint()..style = ui.PaintingStyle.fill;
-  static final ui.Paint _rimPaint = ui.Paint()
+  // Static pre-allocated paints per polarity: zero MaskFilter.blur passes and
+  // zero per-frame Color allocations across up to 384 orbiting orbs.
+  static final ui.Paint _cyanOuterGlowPaint = ui.Paint()
+    ..color = GameConfig.neonCyan.withValues(alpha: 0.14)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanInnerGlowPaint = ui.Paint()
+    ..color = GameConfig.neonCyan.withValues(alpha: 0.32)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanBodyPaint = ui.Paint()
+    ..color = GameConfig.neonCyan
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(GameConfig.neonCyan, const ui.Color(0xFFFFFFFF), 0.55)!
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 1.8;
+  static final ui.Paint _cyanChargeRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(GameConfig.neonCyan, const ui.Color(0xFFFFFFFF), 0.80)!
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.8;
+  static final ui.Paint _cyanChargeLinkPaint = ui.Paint()
+    ..color = GameConfig.neonCyan.withValues(alpha: 0.34)
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.6;
+
+  static final ui.Paint _magentaOuterGlowPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta.withValues(alpha: 0.14)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaInnerGlowPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta.withValues(alpha: 0.32)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaBodyPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(
+      GameConfig.neonMagenta,
+      const ui.Color(0xFFFFFFFF),
+      0.55,
+    )!
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.8;
+  static final ui.Paint _magentaChargeRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(
+      GameConfig.neonMagenta,
+      const ui.Color(0xFFFFFFFF),
+      0.80,
+    )!
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.8;
+  static final ui.Paint _magentaChargeLinkPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta.withValues(alpha: 0.34)
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.6;
+
   static final ui.Paint _highlightPaint = ui.Paint()
     ..color = const ui.Color(0xEEFFFFFF)
     ..style = ui.PaintingStyle.fill;
-  static final ui.Paint _chargeLinkPaint = ui.Paint()
-    ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 1.6;
 
   void advancePop(double dt) {
     if (popScale < 1.0) {
@@ -56,7 +105,7 @@ class OrbitingOrb {
     required ui.Offset coreCenter,
     required double localX,
     required double localY,
-    required ui.Color color,
+    required bool isCyan,
     required bool isCharging,
     required double chargePulse,
   }) {
@@ -67,24 +116,31 @@ class OrbitingOrb {
     final pos = ui.Offset(localX, localY);
 
     if (isCharging) {
-      _chargeLinkPaint.color = color.withValues(alpha: 0.25 + 0.25 * chargePulse);
-      canvas.drawLine(coreCenter, pos, _chargeLinkPaint);
+      canvas.drawLine(
+        coreCenter,
+        pos,
+        isCyan ? _cyanChargeLinkPaint : _magentaChargeLinkPaint,
+      );
     }
 
-    _glowPaint.color = color.withValues(
-      alpha: isCharging ? (0.55 + 0.25 * chargePulse) : 0.45,
+    // 2-layer translucent halo replacing MaskFilter.blur.
+    canvas.drawCircle(
+      pos,
+      r * (isCharging ? 2.45 : 2.1),
+      isCyan ? _cyanOuterGlowPaint : _magentaOuterGlowPaint,
     );
-    canvas.drawCircle(pos, r * (isCharging ? 1.8 : 1.5), _glowPaint);
+    canvas.drawCircle(
+      pos,
+      r * (isCharging ? 1.8 : 1.48),
+      isCyan ? _cyanInnerGlowPaint : _magentaInnerGlowPaint,
+    );
 
-    _bodyPaint.color = color;
-    canvas.drawCircle(pos, r, _bodyPaint);
+    canvas.drawCircle(pos, r, isCyan ? _cyanBodyPaint : _magentaBodyPaint);
 
-    _rimPaint.color = ui.Color.lerp(
-      color,
-      const ui.Color(0xFFFFFFFF),
-      isCharging ? 0.80 : 0.55,
-    )!;
-    canvas.drawCircle(pos, r - 0.8, _rimPaint);
+    final ui.Paint rimPaint = isCharging
+        ? (isCyan ? _cyanChargeRimPaint : _magentaChargeRimPaint)
+        : (isCyan ? _cyanRimPaint : _magentaRimPaint);
+    canvas.drawCircle(pos, r - 0.8, rimPaint);
 
     canvas.drawCircle(
       ui.Offset(pos.dx - r * 0.28, pos.dy - r * 0.28),
