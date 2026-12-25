@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flame/components.dart';
+import 'package:flame/game.dart';
 import 'package:flutter/painting.dart' as painting;
 
 import '../config.dart';
@@ -17,7 +18,7 @@ typedef ShotgunFireCallback = void Function(
 
 /// The circular Player or Bot core with glowing polarity aura, spinning
 /// orbital ring, expressive cartoon eyes, optional golden Crown, and shotgun.
-class OrbEntity extends PositionComponent {
+class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   OrbEntity({
     required Vector2 startPosition,
     required this.name,
@@ -35,6 +36,33 @@ class OrbEntity extends PositionComponent {
   }) : _polarity = initialPolarity,
        spawnPosition = startPosition.clone(),
        _baseOrbitRadius = radius + 32.0,
+       _localCenter = ui.Offset(radius, radius),
+       _shadowCenter = ui.Offset(radius, radius + 6.0),
+       _specularRect = ui.Rect.fromCenter(
+         center: ui.Offset(radius - radius * 0.28, radius - radius * 0.36),
+         width: radius * 0.58,
+         height: radius * 0.30,
+       ),
+       _cyanBodyShader = ui.Gradient.radial(
+         ui.Offset(radius - radius * 0.28, radius - radius * 0.30),
+         radius * 1.25,
+         [
+           _cyanHighlightColor,
+           GameConfig.neonCyan,
+           GameConfig.cyanCoreDark,
+         ],
+         const [0.0, 0.55, 1.0],
+       ),
+       _magentaBodyShader = ui.Gradient.radial(
+         ui.Offset(radius - radius * 0.28, radius - radius * 0.30),
+         radius * 1.25,
+         [
+           _magentaHighlightColor,
+           GameConfig.neonMagenta,
+           GameConfig.magentaCoreDark,
+         ],
+         const [0.0, 0.55, 1.0],
+       ),
        super(
          position: startPosition,
          size: Vector2.all(radius * 2),
@@ -42,6 +70,7 @@ class OrbEntity extends PositionComponent {
          priority: isBoss ? 11 : 10,
        ) {
     _currentOrbitRadius = _baseOrbitRadius;
+    _rimPaint.strokeWidth = isBoss ? 3.8 : 2.8;
     seedOrbs(initialOrbCount, notify: false);
     if (isBot) {
       _buildNamePainter();
@@ -61,6 +90,18 @@ class OrbEntity extends PositionComponent {
 
   final double _baseOrbitRadius;
   double get baseOrbitRadius => _baseOrbitRadius;
+
+  /// Conservative outer collision reach used by broad-phase pair checks.
+  double get maxCollisionRadius =>
+      orbitingOrbs.isEmpty ? radius : (_currentOrbitRadius + GameConfig.orbitOrbRadius + 4.0);
+
+  // Precomputed immutable geometry & shaders (zero per-frame allocations).
+  final ui.Offset _localCenter;
+  final ui.Offset _shadowCenter;
+  final ui.Rect _specularRect;
+  final ui.Shader _cyanBodyShader;
+  final ui.Shader _magentaBodyShader;
+  final ui.Path _crownPath = ui.Path();
 
   bool hasCrown;
   int knockouts = 0;
@@ -108,20 +149,62 @@ class OrbEntity extends PositionComponent {
 
   painting.TextPainter? _namePainter;
 
-  // Pre-allocated paints to keep update/render loops allocation-light.
-  final ui.Paint _auraPaint = ui.Paint()..style = ui.PaintingStyle.fill;
+  // Precomputed color constants (zero per-frame Color.lerp / withValues).
+  static final ui.Color _cyanHighlightColor = ui.Color.lerp(
+    GameConfig.neonCyan,
+    const ui.Color(0xFFFFFFFF),
+    0.38,
+  )!;
+  static final ui.Color _magentaHighlightColor = ui.Color.lerp(
+    GameConfig.neonMagenta,
+    const ui.Color(0xFFFFFFFF),
+    0.38,
+  )!;
+  static final ui.Color _cyanRimColor = ui.Color.lerp(
+    GameConfig.neonCyan,
+    const ui.Color(0xFFFFFFFF),
+    0.55,
+  )!;
+  static final ui.Color _magentaRimColor = ui.Color.lerp(
+    GameConfig.neonMagenta,
+    const ui.Color(0xFFFFFFFF),
+    0.55,
+  )!;
+  static final ui.Color _cyanAuraOuter = GameConfig.neonCyan.withValues(alpha: 0.07);
+  static final ui.Color _cyanAuraInner = GameConfig.neonCyan.withValues(alpha: 0.16);
+  static final ui.Color _cyanAuraChargeOuter = GameConfig.neonCyan.withValues(alpha: 0.12);
+  static final ui.Color _cyanAuraChargeInner = GameConfig.neonCyan.withValues(alpha: 0.24);
+  static final ui.Color _magentaAuraOuter = GameConfig.neonMagenta.withValues(alpha: 0.07);
+  static final ui.Color _magentaAuraInner = GameConfig.neonMagenta.withValues(alpha: 0.16);
+  static final ui.Color _magentaAuraChargeOuter = GameConfig.neonMagenta.withValues(alpha: 0.12);
+  static final ui.Color _magentaAuraChargeInner = GameConfig.neonMagenta.withValues(alpha: 0.24);
+  static final ui.Color _crownAuraOuter = const ui.Color(0x16FFD54F);
+  static final ui.Color _cyanRingTrack = GameConfig.neonCyan.withValues(alpha: 0.28);
+  static final ui.Color _cyanRingTrackCharge = GameConfig.neonCyan.withValues(alpha: 0.82);
+  static final ui.Color _magentaRingTrack = GameConfig.neonMagenta.withValues(alpha: 0.28);
+  static final ui.Color _magentaRingTrackCharge = GameConfig.neonMagenta.withValues(alpha: 0.82);
+  static final ui.Color _cyanRingGlow = GameConfig.neonCyan.withValues(alpha: 0.11);
+  static final ui.Color _cyanRingGlowCharge = GameConfig.neonCyan.withValues(alpha: 0.26);
+  static final ui.Color _magentaRingGlow = GameConfig.neonMagenta.withValues(alpha: 0.11);
+  static final ui.Color _magentaRingGlowCharge = GameConfig.neonMagenta.withValues(alpha: 0.26);
+  static final ui.Color _cyanRimGlow = GameConfig.neonCyan.withValues(alpha: 0.34);
+  static final ui.Color _magentaRimGlow = GameConfig.neonMagenta.withValues(alpha: 0.34);
+  static const ui.Color _crownRimGlow = ui.Color(0x55FFD54F);
+  static const ui.Color _crownRimColor = ui.Color(0xFFFFE082);
+
+  // Pre-allocated paints: zero MaskFilter.blur passes.
+  final ui.Paint _auraOuterPaint = ui.Paint()..style = ui.PaintingStyle.fill;
+  final ui.Paint _auraInnerPaint = ui.Paint()..style = ui.PaintingStyle.fill;
   final ui.Paint _ringGuidePaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 2.0;
   final ui.Paint _ringGlowPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 6.0
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 8.0);
+    ..strokeWidth = 7.0;
   final ui.Paint _bodyPaint = ui.Paint()..style = ui.PaintingStyle.fill;
   final ui.Paint _rimGlowPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 5.0
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 6.0);
+    ..strokeWidth = 6.5;
   final ui.Paint _rimPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 2.8;
@@ -144,12 +227,17 @@ class OrbEntity extends PositionComponent {
   final ui.Paint _specularPaint = ui.Paint()
     ..color = const ui.Color(0x48FFFFFF)
     ..style = ui.PaintingStyle.fill;
-  final ui.Paint _shadowPaint = ui.Paint()
-    ..color = const ui.Color(0x55000000)
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 10.0);
+  final ui.Paint _shadowOuterPaint = ui.Paint()
+    ..color = const ui.Color(0x22000000)
+    ..style = ui.PaintingStyle.fill;
+  final ui.Paint _shadowInnerPaint = ui.Paint()
+    ..color = const ui.Color(0x36000000)
+    ..style = ui.PaintingStyle.fill;
   final ui.Paint _crownGlowPaint = ui.Paint()
-    ..color = const ui.Color(0x88FFD54F)
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 8.0);
+    ..color = const ui.Color(0x44FFD54F)
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 7.0
+    ..strokeJoin = ui.StrokeJoin.round;
   final ui.Paint _crownFillPaint = ui.Paint()
     ..color = const ui.Color(0xFFFFD54F)
     ..style = ui.PaintingStyle.fill;
@@ -173,11 +261,11 @@ class OrbEntity extends PositionComponent {
         fontSize: isBoss ? 12.5 : 10.5,
         fontWeight: isBoss ? ui.FontWeight.w800 : ui.FontWeight.w600,
         letterSpacing: 0.4,
+        // Crisp 1px shadow (blurRadius 0 avoids GPU glyph blur passes).
         shadows: const [
           ui.Shadow(
             color: ui.Color(0xEE000000),
-            blurRadius: 4,
-            offset: ui.Offset(0, 1),
+            offset: ui.Offset(0, 1.2),
           ),
         ],
       ),
@@ -196,8 +284,12 @@ class OrbEntity extends PositionComponent {
       final double angle =
           _ringRotation + (math.pi * 2.0 * i) / math.max(1, clamped);
       final orb = OrbitingOrb(angle: angle, initialPop: 1.0);
-      orb.worldX = position.x + math.cos(angle) * _currentOrbitRadius;
-      orb.worldY = position.y + math.sin(angle) * _currentOrbitRadius;
+      final double ox = math.cos(angle) * _currentOrbitRadius;
+      final double oy = math.sin(angle) * _currentOrbitRadius;
+      orb.localOffsetX = ox;
+      orb.localOffsetY = oy;
+      orb.worldX = position.x + ox;
+      orb.worldY = position.y + oy;
       orbitingOrbs.add(orb);
     }
     if (notify) {
@@ -215,8 +307,12 @@ class OrbEntity extends PositionComponent {
         : orbitingOrbs.last.angle +
               (math.pi * 2.0 / (orbitingOrbs.length + 1));
     final orb = OrbitingOrb(angle: insertAngle, initialPop: initialPop);
-    orb.worldX = position.x + math.cos(insertAngle) * _currentOrbitRadius;
-    orb.worldY = position.y + math.sin(insertAngle) * _currentOrbitRadius;
+    final double ox = math.cos(insertAngle) * _currentOrbitRadius;
+    final double oy = math.sin(insertAngle) * _currentOrbitRadius;
+    orb.localOffsetX = ox;
+    orb.localOffsetY = oy;
+    orb.worldX = position.x + ox;
+    orb.worldY = position.y + oy;
     orbitingOrbs.add(orb);
     onOrbCountChanged?.call(orbitingOrbs.length);
     return true;
@@ -450,8 +546,12 @@ class OrbEntity extends PositionComponent {
         final double delta = _wrapAngle(targetAngle - orb.angle);
         orb.angle += delta * slotLerp;
         orb.advancePop(dt);
-        orb.worldX = position.x + math.cos(orb.angle) * _currentOrbitRadius;
-        orb.worldY = position.y + math.sin(orb.angle) * _currentOrbitRadius;
+        final double ox = math.cos(orb.angle) * _currentOrbitRadius;
+        final double oy = math.sin(orb.angle) * _currentOrbitRadius;
+        orb.localOffsetX = ox;
+        orb.localOffsetY = oy;
+        orb.worldX = position.x + ox;
+        orb.worldY = position.y + oy;
       }
     }
   }
@@ -467,94 +567,83 @@ class OrbEntity extends PositionComponent {
   void render(ui.Canvas canvas) {
     if (!isAlive) return;
 
-    final center = ui.Offset(radius, radius);
-    final color = _polarity.color;
-    final darkColor = _polarity.coreDarkColor;
+    // Viewport culling: skip entire entity (aura + ring orbs + eyes + label)
+    // when completely outside the camera viewport.
+    final ui.Rect vis = game.camera.visibleWorldRect;
+    final double cullPad = _currentOrbitRadius + 64.0;
+    if (position.x + cullPad < vis.left ||
+        position.x - cullPad > vis.right ||
+        position.y + cullPad < vis.top ||
+        position.y - cullPad > vis.bottom) {
+      return;
+    }
+
+    final ui.Offset center = _localCenter;
+    final bool isCyan = _polarity == Polarity.cyan;
+    final ui.Color color = _polarity.color;
     final double breath = 1.0 + 0.07 * math.sin(_pulseTime * 4.0);
     final double chargePulse = 0.5 + 0.5 * math.sin(_pulseTime * 14.0);
 
-    // 1. Soft grounding shadow below core.
-    canvas.drawCircle(
-      ui.Offset(center.dx, center.dy + 6),
-      radius * 1.02,
-      _shadowPaint,
-    );
+    // 1. Soft 2-layer grounding shadow below core (no MaskFilter.blur).
+    canvas.drawCircle(_shadowCenter, radius * 1.18, _shadowOuterPaint);
+    canvas.drawCircle(_shadowCenter, radius * 0.98, _shadowInnerPaint);
 
-    // 2. Polarity aura halo (golden outer sheen if holding Crown).
+    // 2. Layered translucent polarity aura halo (zero shader allocations).
     final double auraRadius =
-        radius * (_isChargingShotgun ? 2.55 : (isBoss ? 2.35 : 2.15)) * breath;
-    _auraPaint.shader = ui.Gradient.radial(
-      center,
-      auraRadius,
-      [
-        color.withValues(alpha: _isChargingShotgun ? 0.36 : 0.24),
-        (hasCrown ? const ui.Color(0xFFFFD54F) : color).withValues(alpha: 0.08),
-        const ui.Color(0x00000000),
-      ],
-      const [0.0, 0.55, 1.0],
-    );
-    canvas.drawCircle(center, auraRadius, _auraPaint);
+        radius * (_isChargingShotgun ? 2.45 : (isBoss ? 2.25 : 2.05)) * breath;
+    _auraOuterPaint.color = hasCrown
+        ? _crownAuraOuter
+        : (isCyan
+              ? (_isChargingShotgun ? _cyanAuraChargeOuter : _cyanAuraOuter)
+              : (_isChargingShotgun
+                    ? _magentaAuraChargeOuter
+                    : _magentaAuraOuter));
+    _auraInnerPaint.color = isCyan
+        ? (_isChargingShotgun ? _cyanAuraChargeInner : _cyanAuraInner)
+        : (_isChargingShotgun ? _magentaAuraChargeInner : _magentaAuraInner);
+    canvas.drawCircle(center, auraRadius, _auraOuterPaint);
+    canvas.drawCircle(center, auraRadius * 0.72, _auraInnerPaint);
 
-    // 3. Orbital ring track.
-    final double ringAlpha = _isChargingShotgun ? 0.85 : 0.28;
-    _ringGlowPaint.color = color.withValues(
-      alpha: _isChargingShotgun ? 0.45 : 0.14,
-    );
-    _ringGuidePaint.color = color.withValues(alpha: ringAlpha);
+    // 3. Orbital ring track (layered stroke, no blur).
+    _ringGlowPaint.color = isCyan
+        ? (_isChargingShotgun ? _cyanRingGlowCharge : _cyanRingGlow)
+        : (_isChargingShotgun ? _magentaRingGlowCharge : _magentaRingGlow);
+    _ringGuidePaint.color = isCyan
+        ? (_isChargingShotgun ? _cyanRingTrackCharge : _cyanRingTrack)
+        : (_isChargingShotgun ? _magentaRingTrackCharge : _magentaRingTrack);
     _ringGuidePaint.strokeWidth = _isChargingShotgun ? 3.2 : 1.8;
     canvas.drawCircle(center, _currentOrbitRadius, _ringGlowPaint);
     canvas.drawCircle(center, _currentOrbitRadius, _ringGuidePaint);
 
-    // 4. Orbiting orbs around the ring.
+    // 4. Orbiting orbs around the ring (reuses cached local offsets from update).
     for (int i = 0; i < orbitingOrbs.length; i++) {
       final orb = orbitingOrbs[i];
-      final double localX =
-          center.dx + math.cos(orb.angle) * _currentOrbitRadius;
-      final double localY =
-          center.dy + math.sin(orb.angle) * _currentOrbitRadius;
       orb.renderLocal(
         canvas,
         coreCenter: center,
-        localX: localX,
-        localY: localY,
-        color: color,
+        localX: center.dx + orb.localOffsetX,
+        localY: center.dy + orb.localOffsetY,
+        isCyan: isCyan,
         isCharging: _isChargingShotgun,
         chargePulse: chargePulse,
       );
     }
 
-    // 5. Main spherical body gradient.
-    _bodyPaint.shader = ui.Gradient.radial(
-      ui.Offset(center.dx - radius * 0.28, center.dy - radius * 0.30),
-      radius * 1.25,
-      [
-        ui.Color.lerp(color, const ui.Color(0xFFFFFFFF), 0.38)!,
-        color,
-        darkColor,
-      ],
-      const [0.0, 0.55, 1.0],
-    );
+    // 5. Main spherical body using cached per-entity radial shader.
+    _bodyPaint.shader = isCyan ? _cyanBodyShader : _magentaBodyShader;
     canvas.drawCircle(center, radius, _bodyPaint);
 
     // Glossy highlight.
-    canvas.drawOval(
-      ui.Rect.fromCenter(
-        center: ui.Offset(center.dx - radius * 0.28, center.dy - radius * 0.36),
-        width: radius * 0.58,
-        height: radius * 0.30,
-      ),
-      _specularPaint,
-    );
+    canvas.drawOval(_specularRect, _specularPaint);
 
-    // 6. Crisp glowing polarity rim (slightly thicker for Boss Giants).
+    // 6. Crisp glowing polarity rim (layered stroke, no blur).
     _rimGlowPaint.color = hasCrown
-        ? const ui.Color(0xAAFFD54F)
-        : color.withValues(alpha: 0.78);
+        ? _crownRimGlow
+        : (isCyan ? _cyanRimGlow : _magentaRimGlow);
     _rimPaint.color = hasCrown
-        ? const ui.Color(0xFFFFE082)
-        : ui.Color.lerp(color, const ui.Color(0xFFFFFFFF), 0.55)!;
-    _rimPaint.strokeWidth = isBoss ? 3.8 : 2.8;
-    canvas.drawCircle(center, radius, _rimGlowPaint);
+        ? _crownRimColor
+        : (isCyan ? _cyanRimColor : _magentaRimColor);
+    canvas.drawCircle(center, radius + 1.0, _rimGlowPaint);
     canvas.drawCircle(center, radius - 1.0, _rimPaint);
 
     // 7. Danger-zone tick red flash.
@@ -610,7 +699,8 @@ class OrbEntity extends PositionComponent {
     final double w = isBoss ? 19.0 : 15.0;
     final double h = isBoss ? 15.0 : 12.0;
 
-    final path = ui.Path()
+    _crownPath
+      ..reset()
       ..moveTo(cx - w, cy + h * 0.45)
       ..lineTo(cx - w * 1.08, cy - h * 0.45)
       ..lineTo(cx - w * 0.45, cy + h * 0.05)
@@ -620,11 +710,11 @@ class OrbEntity extends PositionComponent {
       ..lineTo(cx + w, cy + h * 0.45)
       ..close();
 
-    canvas.drawPath(path, _crownGlowPaint);
-    canvas.drawPath(path, _crownFillPaint);
-    canvas.drawPath(path, _crownStrokePaint);
+    canvas.drawPath(_crownPath, _crownGlowPaint);
+    canvas.drawPath(_crownPath, _crownFillPaint);
+    canvas.drawPath(_crownPath, _crownStrokePaint);
 
-    // Tiny royal gem dots.
+    // Tiny royal gem dot.
     canvas.drawCircle(ui.Offset(cx, cy - h * 0.02), 2.3, _crownGemPaint);
   }
 
@@ -644,18 +734,21 @@ class OrbEntity extends PositionComponent {
     final double eyeScaleY = (1.0 - blinkAmount * 0.88).clamp(0.12, 1.0);
     final double chargeScaleY = _isChargingShotgun ? 0.80 : 1.0;
 
-    for (final double side in const [-1.0, 1.0]) {
-      final double ex =
-          center.dx + lx * forwardOffset + px * eyeSeparation * side;
-      final double ey =
-          center.dy + ly * forwardOffset + py * eyeSeparation * side;
+    final double eyeH = eyeRadius * 2.0 * eyeScaleY * chargeScaleY;
+    final double eyeW = eyeRadius * 1.78;
+    final double pupilRadius = eyeRadius * (_isChargingShotgun ? 0.56 : 0.48);
+    final double pupilOffsetX = lx * eyeRadius * 0.28;
+    final double pupilOffsetY = ly * eyeRadius * 0.22;
+    final double glintOffset = pupilRadius * 0.32;
+    final double glintRadius = pupilRadius * 0.34;
 
-      canvas.save();
-      canvas.translate(ex, ey);
-      final double eyeH = eyeRadius * 2.0 * eyeScaleY * chargeScaleY;
-      final double eyeW = eyeRadius * 1.78;
+    // Draw both eyes directly in local space without save/translate/restore.
+    for (int s = -1; s <= 1; s += 2) {
+      final double ex = center.dx + lx * forwardOffset + px * eyeSeparation * s;
+      final double ey = center.dy + ly * forwardOffset + py * eyeSeparation * s;
+
       final eyeRect = ui.Rect.fromCenter(
-        center: ui.Offset.zero,
+        center: ui.Offset(ex, ey),
         width: eyeW,
         height: eyeH,
       );
@@ -664,24 +757,15 @@ class OrbEntity extends PositionComponent {
       canvas.drawOval(eyeRect, _eyeOutlinePaint);
 
       if (eyeScaleY > 0.25) {
-        final double pupilRadius =
-            eyeRadius * (_isChargingShotgun ? 0.56 : 0.48);
-        final ui.Offset pupilCenter = ui.Offset(
-          lx * eyeRadius * 0.28,
-          ly * eyeRadius * 0.22,
-        );
-        canvas.drawCircle(pupilCenter, pupilRadius, _pupilPaint);
+        final double pcx = ex + pupilOffsetX;
+        final double pcy = ey + pupilOffsetY;
+        canvas.drawCircle(ui.Offset(pcx, pcy), pupilRadius, _pupilPaint);
         canvas.drawCircle(
-          ui.Offset(
-            pupilCenter.dx - pupilRadius * 0.32,
-            pupilCenter.dy - pupilRadius * 0.32,
-          ),
-          pupilRadius * 0.34,
+          ui.Offset(pcx - glintOffset, pcy - glintOffset),
+          glintRadius,
           _eyeGlintPaint,
         );
       }
-
-      canvas.restore();
     }
   }
 }

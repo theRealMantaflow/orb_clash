@@ -2,11 +2,12 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flame/components.dart';
+import 'package:flame/game.dart';
 
 import '../config.dart';
 
 /// Collectible polarity orb scattered across the arena floor.
-class LooseOrb extends PositionComponent {
+class LooseOrb extends PositionComponent with HasGameReference<FlameGame> {
   LooseOrb({
     required Vector2 startPosition,
     required this.polarity,
@@ -30,17 +31,43 @@ class LooseOrb extends PositionComponent {
   double _spawnScale = 0.0;
   bool isCollected = false;
 
-  // Shared static paints to minimize per-orb allocations across 70+ orbs.
-  static final ui.Paint _glowPaint = ui.Paint()
-    ..style = ui.PaintingStyle.fill
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 7.0);
-  static final ui.Paint _bodyPaint = ui.Paint()..style = ui.PaintingStyle.fill;
+  // Static pre-allocated paints per polarity: zero MaskFilter.blur passes and
+  // zero per-frame Color allocations across 70+ loose orbs.
+  static final ui.Paint _cyanOuterGlowPaint = ui.Paint()
+    ..color = GameConfig.neonCyan.withValues(alpha: 0.14)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanInnerGlowPaint = ui.Paint()
+    ..color = GameConfig.neonCyan.withValues(alpha: 0.30)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanBodyPaint = ui.Paint()
+    ..color = GameConfig.neonCyan
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _cyanRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(GameConfig.neonCyan, const ui.Color(0xFFFFFFFF), 0.55)!
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.6;
+
+  static final ui.Paint _magentaOuterGlowPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta.withValues(alpha: 0.14)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaInnerGlowPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta.withValues(alpha: 0.30)
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaBodyPaint = ui.Paint()
+    ..color = GameConfig.neonMagenta
+    ..style = ui.PaintingStyle.fill;
+  static final ui.Paint _magentaRimPaint = ui.Paint()
+    ..color = ui.Color.lerp(
+      GameConfig.neonMagenta,
+      const ui.Color(0xFFFFFFFF),
+      0.55,
+    )!
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.6;
+
   static final ui.Paint _corePaint = ui.Paint()
     ..color = const ui.Color(0xDDFFFFFF)
     ..style = ui.PaintingStyle.fill;
-  static final ui.Paint _rimPaint = ui.Paint()
-    ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 1.6;
 
   @override
   void update(double dt) {
@@ -87,21 +114,41 @@ class LooseOrb extends PositionComponent {
 
   @override
   void render(ui.Canvas canvas) {
+    // Lightweight viewport culling so off-screen orbs skip all draw calls.
+    final ui.Rect vis = game.camera.visibleWorldRect;
+    final double cullPad = radius * 2.4;
+    if (position.x + cullPad < vis.left ||
+        position.x - cullPad > vis.right ||
+        position.y + cullPad < vis.top ||
+        position.y - cullPad > vis.bottom) {
+      return;
+    }
+
     final double bob = 1.0 + 0.12 * math.sin(phase);
     final double r = radius * _spawnScale * bob;
     if (r <= 0.5) return;
 
     final center = ui.Offset(radius, radius);
-    final color = polarity.color;
+    final bool isCyan = polarity == Polarity.cyan;
 
-    _glowPaint.color = color.withValues(alpha: 0.42);
-    canvas.drawCircle(center, r * 1.45, _glowPaint);
+    // 2-layer translucent halo replacing MaskFilter.blur.
+    canvas.drawCircle(
+      center,
+      r * 2.1,
+      isCyan ? _cyanOuterGlowPaint : _magentaOuterGlowPaint,
+    );
+    canvas.drawCircle(
+      center,
+      r * 1.45,
+      isCyan ? _cyanInnerGlowPaint : _magentaInnerGlowPaint,
+    );
 
-    _bodyPaint.color = color;
-    canvas.drawCircle(center, r, _bodyPaint);
-
-    _rimPaint.color = ui.Color.lerp(color, const ui.Color(0xFFFFFFFF), 0.55)!;
-    canvas.drawCircle(center, r - 0.8, _rimPaint);
+    canvas.drawCircle(center, r, isCyan ? _cyanBodyPaint : _magentaBodyPaint);
+    canvas.drawCircle(
+      center,
+      r - 0.8,
+      isCyan ? _cyanRimPaint : _magentaRimPaint,
+    );
 
     canvas.drawCircle(
       ui.Offset(center.dx - r * 0.28, center.dy - r * 0.28),

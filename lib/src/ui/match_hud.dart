@@ -32,38 +32,40 @@ class MatchHud extends StatelessWidget {
               alignment: Alignment.topLeft,
               child: Padding(
                 padding: const EdgeInsets.only(left: 16, top: 10),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ValueListenableBuilder<double>(
-                      valueListenable: game.matchTimeRemainingNotifier,
-                      builder: (context, remaining, _) {
-                        final bool urgent = remaining <= 15.0;
-                        final accent = urgent
-                            ? GameConfig.zoneEdgeColor
-                            : GameConfig.neonCyan;
-                        return _HudStatPill(
-                          icon: Icons.timer_rounded,
-                          text: _formatTime(remaining),
-                          accent: accent,
-                          pulseBorder: urgent,
-                        );
-                      },
-                    ),
-                    const SizedBox(width: 8),
-                    ValueListenableBuilder<int>(
-                      valueListenable: game.aliveCountNotifier,
-                      builder: (context, alive, _) {
-                        return _HudStatPill(
-                          icon: Icons.group_rounded,
-                          text: '$alive/${GameConfig.totalCompetitors}',
-                          accent: alive <= 3
-                              ? const Color(0xFFFFD54F)
-                              : Colors.white,
-                        );
-                      },
-                    ),
-                  ],
+                child: RepaintBoundary(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ValueListenableBuilder<double>(
+                        valueListenable: game.matchTimeRemainingNotifier,
+                        builder: (context, remaining, _) {
+                          final bool urgent = remaining <= 15.0;
+                          final accent = urgent
+                              ? GameConfig.zoneEdgeColor
+                              : GameConfig.neonCyan;
+                          return _HudStatPill(
+                            icon: Icons.timer_rounded,
+                            text: _formatTime(remaining),
+                            accent: accent,
+                            pulseBorder: urgent,
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<int>(
+                        valueListenable: game.aliveCountNotifier,
+                        builder: (context, alive, _) {
+                          return _HudStatPill(
+                            icon: Icons.group_rounded,
+                            text: '$alive/${GameConfig.totalCompetitors}',
+                            accent: alive <= 3
+                                ? const Color(0xFFFFD54F)
+                                : Colors.white,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -73,11 +75,13 @@ class MatchHud extends StatelessWidget {
               alignment: Alignment.topRight,
               child: Padding(
                 padding: const EdgeInsets.only(right: 16, top: 10),
-                child: ValueListenableBuilder<List<LeaderboardEntry>>(
-                  valueListenable: game.leaderboardNotifier,
-                  builder: (context, entries, _) {
-                    return _LeaderboardCard(entries: entries);
-                  },
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<List<LeaderboardEntry>>(
+                    valueListenable: game.leaderboardNotifier,
+                    builder: (context, entries, _) {
+                      return _LeaderboardCard(entries: entries);
+                    },
+                  ),
                 ),
               ),
             ),
@@ -87,31 +91,33 @@ class MatchHud extends StatelessWidget {
               alignment: Alignment.bottomCenter,
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 18),
-                child: ValueListenableBuilder<KillFeedMessage?>(
-                  valueListenable: game.killFeedNotifier,
-                  builder: (context, message, _) {
-                    return AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      transitionBuilder: (child, anim) {
-                        return FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 0.35),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: message == null
-                          ? const SizedBox.shrink()
-                          : _KillFeedToast(
-                              key: ValueKey<int>(message.id),
-                              message: message,
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<KillFeedMessage?>(
+                    valueListenable: game.killFeedNotifier,
+                    builder: (context, message, _) {
+                      return AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        transitionBuilder: (child, anim) {
+                          return FadeTransition(
+                            opacity: anim,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(0, 0.35),
+                                end: Offset.zero,
+                              ).animate(anim),
+                              child: child,
                             ),
-                    );
-                  },
+                          );
+                        },
+                        child: message == null
+                            ? const SizedBox.shrink()
+                            : _KillFeedToast(
+                                key: ValueKey<int>(message.id),
+                                message: message,
+                              ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -140,20 +146,14 @@ class _HudStatPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: GameConfig.backgroundColor.withValues(alpha: 0.78),
+        color: pulseBorder
+            ? accent.withValues(alpha: 0.22)
+            : GameConfig.backgroundColor.withValues(alpha: 0.80),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: accent.withValues(alpha: pulseBorder ? 0.95 : 0.55),
-          width: 1.4,
+          color: accent.withValues(alpha: pulseBorder ? 0.95 : 0.58),
+          width: pulseBorder ? 1.8 : 1.4,
         ),
-        boxShadow: pulseBorder
-            ? [
-                BoxShadow(
-                  color: accent.withValues(alpha: 0.45),
-                  blurRadius: 10,
-                ),
-              ]
-            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -329,15 +329,9 @@ class _KillFeedToast extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
-        color: GameConfig.backgroundColor.withValues(alpha: 0.86),
+        color: GameConfig.backgroundColor.withValues(alpha: 0.88),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: accent.withValues(alpha: 0.8), width: 1.4),
-        boxShadow: [
-          BoxShadow(
-            color: accent.withValues(alpha: 0.35),
-            blurRadius: 12,
-          ),
-        ],
+        border: Border.all(color: accent.withValues(alpha: 0.85), width: 1.5),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -407,16 +401,9 @@ class MatchEndOverlay extends StatelessWidget {
             width: 340,
             padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 22),
             decoration: BoxDecoration(
-              color: GameConfig.backgroundColor.withValues(alpha: 0.94),
+              color: GameConfig.backgroundColor.withValues(alpha: 0.95),
               borderRadius: BorderRadius.circular(22),
               border: Border.all(color: accent, width: 2.2),
-              boxShadow: [
-                BoxShadow(
-                  color: accent.withValues(alpha: 0.42),
-                  blurRadius: 28,
-                  spreadRadius: 2,
-                ),
-              ],
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,

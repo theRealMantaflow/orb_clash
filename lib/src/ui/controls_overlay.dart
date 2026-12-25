@@ -21,35 +21,29 @@ class ControlsOverlay extends StatefulWidget {
 
 class _ControlsOverlayState extends State<ControlsOverlay> {
   // Independent pointer IDs allow simultaneous joystick + FLIP + SHOTGUN touches.
+  final _JoystickState _joystickState = _JoystickState();
+  final ValueNotifier<bool> _flipPressedNotifier = ValueNotifier<bool>(false);
+
   int? _joystickPointerId;
-  Offset? _joystickOrigin;
-  Offset _joystickDelta = Offset.zero;
-
   int? _flipPointerId;
-  bool _flipPressed = false;
-
   int? _shotgunPointerId;
 
   void _onJoystickDown(PointerDownEvent event) {
     if (_joystickPointerId != null) return;
-    setState(() {
-      _joystickPointerId = event.pointer;
-      _joystickOrigin = event.localPosition;
-      _joystickDelta = Offset.zero;
-    });
+    _joystickPointerId = event.pointer;
+    _joystickState.update(event.localPosition, Offset.zero);
     widget.game.setMoveInput(0, 0);
   }
 
   void _onJoystickMove(PointerMoveEvent event) {
-    if (event.pointer != _joystickPointerId || _joystickOrigin == null) return;
-    final Offset raw = event.localPosition - _joystickOrigin!;
+    final origin = _joystickState.origin;
+    if (event.pointer != _joystickPointerId || origin == null) return;
+    final Offset raw = event.localPosition - origin;
     final double dist = raw.distance;
     const double maxR = GameConfig.joystickMaxRadius;
 
     final Offset clamped = dist > maxR ? raw * (maxR / dist) : raw;
-    setState(() {
-      _joystickDelta = clamped;
-    });
+    _joystickState.update(origin, clamped);
 
     final double normMag = (dist / maxR).clamp(0.0, 1.0);
     if (normMag < GameConfig.joystickDeadZone) {
@@ -62,29 +56,22 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
 
   void _onJoystickEnd(PointerEvent event) {
     if (event.pointer != _joystickPointerId) return;
-    setState(() {
-      _joystickPointerId = null;
-      _joystickOrigin = null;
-      _joystickDelta = Offset.zero;
-    });
+    _joystickPointerId = null;
+    _joystickState.clear();
     widget.game.setMoveInput(0, 0);
   }
 
   void _onFlipDown(PointerDownEvent event) {
     if (_flipPointerId != null) return;
-    setState(() {
-      _flipPointerId = event.pointer;
-      _flipPressed = true;
-    });
+    _flipPointerId = event.pointer;
+    _flipPressedNotifier.value = true;
     widget.game.tryFlipPolarity();
   }
 
   void _onFlipEnd(PointerEvent event) {
     if (event.pointer != _flipPointerId) return;
-    setState(() {
-      _flipPointerId = null;
-      _flipPressed = false;
-    });
+    _flipPointerId = null;
+    _flipPressedNotifier.value = false;
   }
 
   void _onShotgunDown(PointerDownEvent event) {
@@ -115,6 +102,8 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
   void dispose() {
     widget.game.setMoveInput(0, 0);
     widget.game.setShotgunHeld(false);
+    _joystickState.dispose();
+    _flipPressedNotifier.dispose();
     super.dispose();
   }
 
@@ -127,7 +116,8 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-        // Left 65% floating joystick touch zone.
+        // Left 65% floating joystick touch zone (isolated repaint boundary;
+        // dragging never rebuilds any widgets).
         Align(
           alignment: Alignment.centerLeft,
           child: FractionallySizedBox(
@@ -139,18 +129,14 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
               onPointerMove: _onJoystickMove,
               onPointerUp: _onJoystickEnd,
               onPointerCancel: _onJoystickEnd,
-              child: ValueListenableBuilder<Polarity>(
-                valueListenable: widget.game.polarityNotifier,
-                builder: (context, polarity, _) {
-                  return CustomPaint(
-                    painter: _FloatingJoystickPainter(
-                      origin: _joystickOrigin,
-                      delta: _joystickDelta,
-                      polarity: polarity,
-                    ),
-                    child: const SizedBox.expand(),
-                  );
-                },
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _FloatingJoystickPainter(
+                    joystickState: _joystickState,
+                    polarityNotifier: widget.game.polarityNotifier,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
               ),
             ),
           ),
@@ -163,44 +149,46 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
               alignment: Alignment.topLeft,
               child: Padding(
                 padding: const EdgeInsets.only(left: 16, top: 46),
-                child: ValueListenableBuilder<Polarity>(
-                  valueListenable: widget.game.polarityNotifier,
-                  builder: (context, polarity, _) {
-                    return ValueListenableBuilder<int>(
-                      valueListenable: widget.game.orbCountNotifier,
-                      builder: (context, orbCount, _) {
-                        return ValueListenableBuilder<bool>(
-                          valueListenable: widget.game.hasCrownNotifier,
-                          builder: (context, hasCrown, _) {
-                            return ValueListenableBuilder<bool>(
-                              valueListenable: widget.game.shotgunHeldNotifier,
-                              builder: (context, shotgunHeld, _) {
-                                return Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _PolarityPill(
-                                      polarity: polarity,
-                                      orbCount: orbCount,
-                                      hasCrown: hasCrown,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    AnimatedOpacity(
-                                      opacity: shotgunHeld ? 1.0 : 0.0,
-                                      duration: const Duration(milliseconds: 110),
-                                      child: _ShotgunActiveBadge(
-                                        color: polarity.color,
-                                        hasOrbs: orbCount > 0,
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<Polarity>(
+                    valueListenable: widget.game.polarityNotifier,
+                    builder: (context, polarity, _) {
+                      return ValueListenableBuilder<int>(
+                        valueListenable: widget.game.orbCountNotifier,
+                        builder: (context, orbCount, _) {
+                          return ValueListenableBuilder<bool>(
+                            valueListenable: widget.game.hasCrownNotifier,
+                            builder: (context, hasCrown, _) {
+                              return ValueListenableBuilder<bool>(
+                                valueListenable: widget.game.shotgunHeldNotifier,
+                                builder: (context, shotgunHeld, _) {
+                                  return Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _PolarityPill(
+                                        polarity: polarity,
+                                        orbCount: orbCount,
+                                        hasCrown: hasCrown,
                                       ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            );
-                          },
-                        );
-                      },
-                    );
-                  },
+                                      const SizedBox(width: 10),
+                                      AnimatedOpacity(
+                                        opacity: shotgunHeld ? 1.0 : 0.0,
+                                        duration: const Duration(milliseconds: 110),
+                                        child: _ShotgunActiveBadge(
+                                          color: polarity.color,
+                                          hasOrbs: orbCount > 0,
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              );
+                            },
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -213,51 +201,58 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
             alignment: Alignment.bottomRight,
             child: Padding(
               padding: const EdgeInsets.only(right: 26, bottom: 22),
-              child: ValueListenableBuilder<Polarity>(
-                valueListenable: widget.game.polarityNotifier,
-                builder: (context, polarity, _) {
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      // Button 1: FLIP (Tap)
-                      ValueListenableBuilder<double>(
-                        valueListenable:
-                            widget.game.flipCooldownProgressNotifier,
-                        builder: (context, cooldownProgress, _) {
-                          return Listener(
-                            behavior: HitTestBehavior.opaque,
-                            onPointerDown: _onFlipDown,
-                            onPointerUp: _onFlipEnd,
-                            onPointerCancel: _onFlipEnd,
-                            child: _FlipButton(
-                              currentPolarity: polarity,
-                              cooldownProgress: cooldownProgress,
-                              pressed: _flipPressed,
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(width: 18),
-                      // Button 2: SHOTGUN (Hold & Release)
-                      ValueListenableBuilder<bool>(
-                        valueListenable: widget.game.shotgunHeldNotifier,
-                        builder: (context, shotgunHeld, _) {
-                          return Listener(
-                            behavior: HitTestBehavior.opaque,
-                            onPointerDown: _onShotgunDown,
-                            onPointerUp: _onShotgunEnd,
-                            onPointerCancel: _onShotgunEnd,
-                            child: _ShotgunButton(
-                              polarity: polarity,
-                              active: shotgunHeld,
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                },
+              child: RepaintBoundary(
+                child: ValueListenableBuilder<Polarity>(
+                  valueListenable: widget.game.polarityNotifier,
+                  builder: (context, polarity, _) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        // Button 1: FLIP (Tap)
+                        ValueListenableBuilder<double>(
+                          valueListenable:
+                              widget.game.flipCooldownProgressNotifier,
+                          builder: (context, cooldownProgress, _) {
+                            return ValueListenableBuilder<bool>(
+                              valueListenable: _flipPressedNotifier,
+                              builder: (context, flipPressed, _) {
+                                return Listener(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerDown: _onFlipDown,
+                                  onPointerUp: _onFlipEnd,
+                                  onPointerCancel: _onFlipEnd,
+                                  child: _FlipButton(
+                                    currentPolarity: polarity,
+                                    cooldownProgress: cooldownProgress,
+                                    pressed: flipPressed,
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 18),
+                        // Button 2: SHOTGUN (Hold & Release)
+                        ValueListenableBuilder<bool>(
+                          valueListenable: widget.game.shotgunHeldNotifier,
+                          builder: (context, shotgunHeld, _) {
+                            return Listener(
+                              behavior: HitTestBehavior.opaque,
+                              onPointerDown: _onShotgunDown,
+                              onPointerUp: _onShotgunEnd,
+                              onPointerCancel: _onShotgunEnd,
+                              child: _ShotgunButton(
+                                polarity: polarity,
+                                active: shotgunHeld,
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -285,21 +280,13 @@ class _PolarityPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: GameConfig.backgroundColor.withValues(alpha: 0.72),
+        color: GameConfig.backgroundColor.withValues(alpha: 0.78),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: (hasCrown ? const Color(0xFFFFD54F) : color)
-              .withValues(alpha: 0.7),
-          width: 1.5,
+              .withValues(alpha: 0.75),
+          width: 1.6,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: (hasCrown ? const Color(0xFFFFD54F) : color)
-                .withValues(alpha: 0.25),
-            blurRadius: 10,
-            spreadRadius: 0.5,
-          ),
-        ],
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -310,12 +297,10 @@ class _PolarityPill extends StatelessWidget {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: color,
-              boxShadow: [
-                BoxShadow(
-                  color: color.withValues(alpha: 0.9),
-                  blurRadius: 6,
-                ),
-              ],
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.55),
+                width: 1.0,
+              ),
             ),
           ),
           const SizedBox(width: 7),
@@ -370,16 +355,9 @@ class _ShotgunActiveBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: badgeColor.withValues(alpha: 0.22),
+        color: badgeColor.withValues(alpha: 0.24),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: badgeColor, width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: badgeColor.withValues(alpha: 0.55),
-            blurRadius: 14,
-            spreadRadius: 1,
-          ),
-        ],
+        border: Border.all(color: badgeColor, width: 1.6),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -432,22 +410,15 @@ class _FlipButton extends StatelessWidget {
               height: size,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: GameConfig.backgroundColor.withValues(alpha: 0.78),
+                color: pressed
+                    ? currentColor.withValues(alpha: 0.24)
+                    : GameConfig.backgroundColor.withValues(alpha: 0.82),
                 border: Border.all(
                   color: cooldownProgress > 0
-                      ? nextColor.withValues(alpha: 0.4)
-                      : nextColor,
-                  width: 2.6,
+                      ? nextColor.withValues(alpha: 0.45)
+                      : (pressed ? Colors.white : nextColor),
+                  width: pressed ? 3.2 : 2.6,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: (pressed ? currentColor : nextColor).withValues(
-                      alpha: pressed ? 0.65 : 0.35,
-                    ),
-                    blurRadius: pressed ? 22 : 14,
-                    spreadRadius: pressed ? 2 : 0,
-                  ),
-                ],
               ),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -521,18 +492,11 @@ class _ShotgunButton extends StatelessWidget {
               : null,
           color: active
               ? null
-              : GameConfig.backgroundColor.withValues(alpha: 0.78),
+              : GameConfig.backgroundColor.withValues(alpha: 0.82),
           border: Border.all(
             color: active ? Colors.white : color,
-            width: active ? 3.4 : 2.6,
+            width: active ? 3.6 : 2.6,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: color.withValues(alpha: active ? 0.85 : 0.35),
-              blurRadius: active ? 30 : 14,
-              spreadRadius: active ? 5 : 0,
-            ),
-          ],
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -559,76 +523,106 @@ class _ShotgunButton extends StatelessWidget {
   }
 }
 
+class _JoystickState extends ChangeNotifier {
+  Offset? origin;
+  Offset delta = Offset.zero;
+
+  void update(Offset newOrigin, Offset newDelta) {
+    origin = newOrigin;
+    delta = newDelta;
+    notifyListeners();
+  }
+
+  void clear() {
+    if (origin == null && delta == Offset.zero) return;
+    origin = null;
+    delta = Offset.zero;
+    notifyListeners();
+  }
+}
+
 class _FloatingJoystickPainter extends CustomPainter {
   _FloatingJoystickPainter({
-    required this.origin,
-    required this.delta,
-    required this.polarity,
-  });
+    required this.joystickState,
+    required this.polarityNotifier,
+  }) : super(repaint: Listenable.merge([joystickState, polarityNotifier]));
 
-  final Offset? origin;
-  final Offset delta;
-  final Polarity polarity;
+  final _JoystickState joystickState;
+  final ValueNotifier<Polarity> polarityNotifier;
+
+  // Hoisted static Paints: zero allocations and zero MaskFilter.blur per frame.
+  static final Paint _baseFillPaint = Paint()
+    ..color = GameConfig.backgroundColor.withValues(alpha: 0.42)
+    ..style = PaintingStyle.fill;
+  static final Paint _baseStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.2;
+  static final Paint _innerGuidePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2;
+  static final Paint _linePaint = Paint()
+    ..strokeWidth = 2.5
+    ..strokeCap = StrokeCap.round;
+  static final Paint _knobOuterGlowPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _knobInnerGlowPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _knobFillPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _knobRimPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.9)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.0;
+
+  static final Color _cyanStroke = GameConfig.neonCyan.withValues(alpha: 0.55);
+  static final Color _cyanGuide = GameConfig.neonCyan.withValues(alpha: 0.18);
+  static final Color _cyanLine = GameConfig.neonCyan.withValues(alpha: 0.35);
+  static final Color _cyanGlowOuter = GameConfig.neonCyan.withValues(alpha: 0.16);
+  static final Color _cyanGlowInner = GameConfig.neonCyan.withValues(alpha: 0.32);
+  static final Color _cyanFill = GameConfig.neonCyan.withValues(alpha: 0.90);
+
+  static final Color _magentaStroke = GameConfig.neonMagenta.withValues(alpha: 0.55);
+  static final Color _magentaGuide = GameConfig.neonMagenta.withValues(alpha: 0.18);
+  static final Color _magentaLine = GameConfig.neonMagenta.withValues(alpha: 0.35);
+  static final Color _magentaGlowOuter = GameConfig.neonMagenta.withValues(alpha: 0.16);
+  static final Color _magentaGlowInner = GameConfig.neonMagenta.withValues(alpha: 0.32);
+  static final Color _magentaFill = GameConfig.neonMagenta.withValues(alpha: 0.90);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = origin;
+    final center = joystickState.origin;
     if (center == null) return;
+    final delta = joystickState.delta;
 
-    final color = polarity.color;
+    final bool isCyan = polarityNotifier.value == Polarity.cyan;
     const double baseR = GameConfig.joystickMaxRadius;
     const double knobR = GameConfig.joystickKnobRadius;
 
-    // Outer base ring.
-    final baseFill = Paint()
-      ..color = GameConfig.backgroundColor.withValues(alpha: 0.42)
-      ..style = PaintingStyle.fill;
-    final baseStroke = Paint()
-      ..color = color.withValues(alpha: 0.55)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2;
-    canvas.drawCircle(center, baseR, baseFill);
-    canvas.drawCircle(center, baseR, baseStroke);
+    _baseStrokePaint.color = isCyan ? _cyanStroke : _magentaStroke;
+    canvas.drawCircle(center, baseR, _baseFillPaint);
+    canvas.drawCircle(center, baseR, _baseStrokePaint);
 
-    // Inner guide ring.
-    final innerGuide = Paint()
-      ..color = color.withValues(alpha: 0.18)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
-    canvas.drawCircle(center, baseR * 0.48, innerGuide);
+    _innerGuidePaint.color = isCyan ? _cyanGuide : _magentaGuide;
+    canvas.drawCircle(center, baseR * 0.48, _innerGuidePaint);
 
-    // Connector line from base center to thumb knob.
     final knobCenter = center + delta;
     if (delta.distanceSquared > 9) {
-      final linePaint = Paint()
-        ..color = color.withValues(alpha: 0.35)
-        ..strokeWidth = 2.5
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(center, knobCenter, linePaint);
+      _linePaint.color = isCyan ? _cyanLine : _magentaLine;
+      canvas.drawLine(center, knobCenter, _linePaint);
     }
 
-    // Thumb knob glow + solid circle.
-    final knobGlow = Paint()
-      ..color = color.withValues(alpha: 0.45)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10);
-    final knobFill = Paint()
-      ..color = color.withValues(alpha: 0.90)
-      ..style = PaintingStyle.fill;
-    final knobRim = Paint()
-      ..color = Colors.white.withValues(alpha: 0.9)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
+    // 2-layer translucent knob glow replacing MaskFilter.blur.
+    _knobOuterGlowPaint.color = isCyan ? _cyanGlowOuter : _magentaGlowOuter;
+    _knobInnerGlowPaint.color = isCyan ? _cyanGlowInner : _magentaGlowInner;
+    _knobFillPaint.color = isCyan ? _cyanFill : _magentaFill;
 
-    canvas.drawCircle(knobCenter, knobR, knobGlow);
-    canvas.drawCircle(knobCenter, knobR, knobFill);
-    canvas.drawCircle(knobCenter, knobR - 1, knobRim);
+    canvas.drawCircle(knobCenter, knobR * 1.65, _knobOuterGlowPaint);
+    canvas.drawCircle(knobCenter, knobR * 1.25, _knobInnerGlowPaint);
+    canvas.drawCircle(knobCenter, knobR, _knobFillPaint);
+    canvas.drawCircle(knobCenter, knobR - 1, _knobRimPaint);
   }
 
   @override
   bool shouldRepaint(covariant _FloatingJoystickPainter oldDelegate) {
-    return oldDelegate.origin != origin ||
-        oldDelegate.delta != delta ||
-        oldDelegate.polarity != polarity;
+    return oldDelegate.joystickState != joystickState ||
+        oldDelegate.polarityNotifier != polarityNotifier;
   }
 }
 
@@ -638,20 +632,21 @@ class _CooldownArcPainter extends CustomPainter {
   final double progress;
   final Color color;
 
+  static final Paint _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3.5
+    ..strokeCap = StrokeCap.round;
+
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    final paint = Paint()
-      ..color = color.withValues(alpha: 0.85)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round;
+    _paint.color = color.withValues(alpha: 0.85);
     canvas.drawArc(
       rect.deflate(2),
       -math.pi / 2,
       math.pi * 2 * progress,
       false,
-      paint,
+      _paint,
     );
   }
 

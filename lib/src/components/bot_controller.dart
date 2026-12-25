@@ -64,15 +64,23 @@ class BotController {
     required math.Random random,
   }) : _rng = random,
        _wanderAngle = random.nextDouble() * math.pi * 2.0,
-       _thinkTimer = random.nextDouble() * 0.14;
+       _thinkTimer = random.nextDouble() * 0.14,
+       _orbScanTimer = random.nextDouble() * 0.15;
 
   final OrbEntity entity;
   final BotArchetype archetype;
   final math.Random _rng;
 
   double _thinkTimer;
+  double _orbScanTimer;
+  double _elapsedSinceThink = 0.0;
   double _wanderTimer = 0.0;
   double _wanderAngle;
+
+  // Cached loose-orb farming target so non-urgent 70-orb scans run at ~6-8 Hz
+  // without stalling urgent danger-zone or flee decisions.
+  LooseOrb? _cachedTargetOrb;
+  bool _cachedTargetFlipNeeded = false;
 
   // Steering intent updated on think ticks, smoothly applied every frame.
   double _moveX = 0.0;
@@ -126,10 +134,14 @@ class BotController {
       _wanderAngle += (_rng.nextDouble() - 0.5) * 1.8;
     }
 
+    _orbScanTimer -= dt;
+    _elapsedSinceThink += dt;
     _thinkTimer -= dt;
     if (_thinkTimer <= 0) {
-      _thinkTimer = 0.10 + _rng.nextDouble() * 0.06;
-      _think(allEntities, looseOrbs, zone);
+      final double thinkDt = _elapsedSinceThink;
+      _elapsedSinceThink = 0.0;
+      _thinkTimer = 0.10 + _rng.nextDouble() * 0.05;
+      _think(thinkDt, allEntities, looseOrbs, zone);
     }
 
     // Blend a gentle wall-avoidance vector every frame so bots never pin on walls.
@@ -163,6 +175,7 @@ class BotController {
   }
 
   void _think(
+    double thinkDt,
     List<OrbEntity> allEntities,
     List<LooseOrb> looseOrbs,
     DangerZone zone,
@@ -170,15 +183,15 @@ class BotController {
     final double ex = entity.position.x;
     final double ey = entity.position.y;
 
-    // 1. Highest priority: stay inside the shrinking safe zone.
-    final double edgeDist = zone.signedDistanceFromEdge(ex, ey);
-    if (edgeDist > -85.0) {
+    // 1. Highest priority: stay inside the shrinking safe zone (sqrt-free).
+    if (zone.isOutsideWithMargin(ex, ey, 85.0)) {
       final double toCenterX = GameConfig.arenaCenterX - ex;
       final double toCenterY = GameConfig.arenaCenterY - ey;
-      final double dist = math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY);
-      if (dist > 1.0) {
-        _moveX = toCenterX / dist;
-        _moveY = toCenterY / dist;
+      final double distSq = toCenterX * toCenterX + toCenterY * toCenterY;
+      if (distSq > 1.0) {
+        final double inv = 1.0 / math.sqrt(distSq);
+        _moveX = toCenterX * inv;
+        _moveY = toCenterY * inv;
         return;
       }
     }
@@ -187,7 +200,7 @@ class BotController {
       case BotArchetype.scavenger:
         _thinkScavenger(ex, ey, allEntities, looseOrbs, zone);
       case BotArchetype.hunter:
-        _thinkHunter(ex, ey, allEntities, looseOrbs, zone);
+        _thinkHunter(thinkDt, ex, ey, allEntities, looseOrbs, zone);
       case BotArchetype.boss:
         _thinkBoss(ex, ey, allEntities, looseOrbs, zone);
     }
@@ -225,19 +238,64 @@ class BotController {
       if (d > 1.0) {
         _moveX = dx / d;
         _moveY = dy / d;
-        // Blend slightly inward toward safe center when fleeing.
-        final double cx = GameConfig.arenaCenterX - ex;
-        final double cy = GameConfig.arenaCenterY - ey;
-        final double cd = math.sqrt(cx * cx + cy * cy);
-        if (cd > 1.0 && zone.signedDistanceFromEdge(ex, ey) > -180.0) {
-          _moveX += (cx / cd) * 0.55;
-          _moveY += (cy / cd) * 0.55;
+        // Blend slightly inward toward safe center when fleeing (sqrt-free edge check).
+        if (zone.isOutsideWithMargin(ex, ey, 180.0)) {
+          final double cx = GameConfig.arenaCenterX - ex;
+          final double cy = GameConfig.arenaCenterY - ey;
+          final double cdSq = cx * cx + cy * cy;
+          if (cdSq > 1.0) {
+            final double invCd = 1.0 / math.sqrt(cdSq);
+            _moveX += cx * invCd * 0.55;
+            _moveY += cy * invCd * 0.55;
+          }
         }
         return;
       }
     }
 
-    // Count nearby matching vs opposite loose orbs for cluster flipping.
+    if (entity.orbCount >= GameConfig.maxOrbitOrbs) {
+      _cachedTargetOrb = null;
+      _moveX = math.cos(_wanderAngle) * 0.72;
+      _moveY = math.sin(_wanderAngle) * 0.72;
+      return;
+    }
+
+    // Throttle non-urgent 70-orb cluster scanning to ~0.12-0.16s intervals.
+    final cached = _cachedTargetOrb;
+    final bool cacheValid =
+        cached != null && !cached.isCollected && !cached.isRemoved;
+    if (_orbScanTimer <= 0 || !cacheValid) {
+      _orbScanTimer = 0.12 + _rng.nextDouble() * 0.04;
+      _scanScavengerOrbCluster(ex, ey, looseOrbs, zone);
+    }
+
+    final targetOrb = _cachedTargetOrb;
+    if (targetOrb != null && !targetOrb.isCollected && !targetOrb.isRemoved) {
+      if (_cachedTargetFlipNeeded && _scavengerFlipCooldown <= 0) {
+        if (entity.tryFlipPolarity()) {
+          _scavengerFlipCooldown = 1.4;
+          _cachedTargetFlipNeeded = false;
+        }
+      } else if (targetOrb.polarity != entity.polarity &&
+          _scavengerFlipCooldown <= 0) {
+        entity.tryFlipPolarity();
+        _scavengerFlipCooldown = 1.4;
+      }
+      _steerToward(targetOrb.position.x, targetOrb.position.y, ex, ey);
+      return;
+    }
+
+    // Wander peacefully inside safe area.
+    _moveX = math.cos(_wanderAngle) * 0.72;
+    _moveY = math.sin(_wanderAngle) * 0.72;
+  }
+
+  void _scanScavengerOrbCluster(
+    double ex,
+    double ey,
+    List<LooseOrb> looseOrbs,
+    DangerZone zone,
+  ) {
     LooseOrb? bestMatch;
     double bestMatchDistSq = 560.0 * 560.0;
     LooseOrb? bestOpp;
@@ -247,11 +305,12 @@ class BotController {
     const double clusterRadSq = 270.0 * 270.0;
 
     for (final orb in looseOrbs) {
-      if (orb.isCollected) continue;
-      if (zone.isOutside(orb.position.x, orb.position.y)) continue;
+      if (orb.isCollected || orb.isRemoved) continue;
       final double dx = orb.position.x - ex;
       final double dy = orb.position.y - ey;
       final double dSq = dx * dx + dy * dy;
+      if (dSq > 560.0 * 560.0) continue;
+      if (zone.isOutside(orb.position.x, orb.position.y)) continue;
       if (orb.polarity == entity.polarity) {
         if (dSq < clusterRadSq) matchCluster++;
         if (dSq < bestMatchDistSq) {
@@ -267,35 +326,19 @@ class BotController {
       }
     }
 
-    // Flip if near a richer cluster of opposite-color loose orbs.
-    if (_scavengerFlipCooldown <= 0 &&
-        oppCluster >= matchCluster + 2 &&
-        oppCluster >= 3 &&
-        entity.orbCount < GameConfig.maxOrbitOrbs) {
-      if (entity.tryFlipPolarity()) {
-        _scavengerFlipCooldown = 1.6;
-        bestMatch = bestOpp;
-      }
+    if (oppCluster >= matchCluster + 2 && oppCluster >= 3 && bestOpp != null) {
+      _cachedTargetOrb = bestOpp;
+      _cachedTargetFlipNeeded = true;
+    } else {
+      _cachedTargetOrb = bestMatch ?? bestOpp;
+      _cachedTargetFlipNeeded =
+          _cachedTargetOrb != null &&
+          _cachedTargetOrb!.polarity != entity.polarity;
     }
-
-    final targetOrb = entity.orbCount < GameConfig.maxOrbitOrbs
-        ? (bestMatch ?? bestOpp)
-        : null;
-    if (targetOrb != null) {
-      if (targetOrb.polarity != entity.polarity && _scavengerFlipCooldown <= 0) {
-        entity.tryFlipPolarity();
-        _scavengerFlipCooldown = 1.4;
-      }
-      _steerToward(targetOrb.position.x, targetOrb.position.y, ex, ey);
-      return;
-    }
-
-    // Wander peacefully inside safe area.
-    _moveX = math.cos(_wanderAngle) * 0.72;
-    _moveY = math.sin(_wanderAngle) * 0.72;
   }
 
   void _thinkHunter(
+    double thinkDt,
     double ex,
     double ey,
     List<OrbEntity> allEntities,
@@ -310,17 +353,19 @@ class BotController {
       return;
     }
 
-    // Pick best weaker/reachable target within 600 units.
+    // Pick best weaker/reachable target within 620 units (distSq broad check).
+    const double maxRangeSq = 620.0 * 620.0;
     OrbEntity? target;
+    double bestTargetDistSq = double.infinity;
     double bestScore = double.infinity;
     for (final other in allEntities) {
       if (identical(other, entity) || !other.isAlive) continue;
       final double dx = other.position.x - ex;
       final double dy = other.position.y - ey;
-      final double dist = math.sqrt(dx * dx + dy * dy);
-      if (dist > 620.0) continue;
+      final double distSq = dx * dx + dy * dy;
+      if (distSq > maxRangeSq) continue;
 
-      // Prefer weaker cores and avoid diving straight into huge bosses.
+      final double dist = math.sqrt(distSq);
       double score = dist;
       if (other.orbCount <= entity.orbCount) {
         score -= 180.0;
@@ -332,6 +377,7 @@ class BotController {
       }
       if (score < bestScore) {
         bestScore = score;
+        bestTargetDistSq = distSq;
         target = other;
       }
     }
@@ -342,14 +388,10 @@ class BotController {
       return;
     }
 
-    final double dx = target.position.x - ex;
-    final double dy = target.position.y - ey;
-    final double dist = math.sqrt(dx * dx + dy * dy);
-
     if (target.polarity == entity.polarity) {
       // Same color: close in to steal 1-2 orbs, then flip to finish them!
-      if (dist < 220.0) {
-        _hunterSameColorTimer += 0.12;
+      if (bestTargetDistSq < 220.0 * 220.0) {
+        _hunterSameColorTimer += thinkDt;
       }
       final bool readyToFinish =
           _stealsSinceFlip >= 1 ||
@@ -368,8 +410,8 @@ class BotController {
     if (!entity.isChargingShotgun &&
         _shotgunCooldown <= 0 &&
         entity.orbCount >= 4 &&
-        dist >= 155.0 &&
-        dist <= 320.0) {
+        bestTargetDistSq >= 155.0 * 155.0 &&
+        bestTargetDistSq <= 320.0 * 320.0) {
       entity.setShotgunCharging(true);
       _shotgunChargeTimer = 0.42 + _rng.nextDouble() * 0.24;
     }
@@ -384,28 +426,23 @@ class BotController {
     List<LooseOrb> looseOrbs,
     DangerZone zone,
   ) {
-    // Stay fairly close to center while chasing nearby intruders.
-    final double distFromCenter = math.sqrt(
-      (ex - GameConfig.arenaCenterX) * (ex - GameConfig.arenaCenterX) +
-          (ey - GameConfig.arenaCenterY) * (ey - GameConfig.arenaCenterY),
-    );
-
+    // Stay fairly close to center while chasing nearby intruders (distSq).
     OrbEntity? closest;
-    double closestDist = 480.0;
+    double closestDistSq = 480.0 * 480.0;
     for (final other in allEntities) {
       if (identical(other, entity) || !other.isAlive) continue;
       final double dx = other.position.x - ex;
       final double dy = other.position.y - ey;
-      final double d = math.sqrt(dx * dx + dy * dy);
-      if (d < closestDist) {
-        closestDist = d;
+      final double dSq = dx * dx + dy * dy;
+      if (dSq < closestDistSq) {
+        closestDistSq = dSq;
         closest = other;
       }
     }
 
     if (closest != null) {
       if (closest.polarity == entity.polarity &&
-          closestDist < 280.0 &&
+          closestDistSq < 280.0 * 280.0 &&
           _bossFlipCooldown <= 0) {
         if (entity.tryFlipPolarity()) {
           _bossFlipCooldown = 3.2 + _rng.nextDouble() * 1.4;
@@ -416,8 +453,8 @@ class BotController {
           !entity.isChargingShotgun &&
           _shotgunCooldown <= 0 &&
           entity.orbCount >= 6 &&
-          closestDist >= 170.0 &&
-          closestDist <= 340.0) {
+          closestDistSq >= 170.0 * 170.0 &&
+          closestDistSq <= 340.0 * 340.0) {
         entity.setShotgunCharging(true);
         _shotgunChargeTimer = 0.55 + _rng.nextDouble() * 0.25;
       }
@@ -426,8 +463,12 @@ class BotController {
       return;
     }
 
-    if (distFromCenter > 420.0 &&
-        distFromCenter > zone.currentRadius * 0.65) {
+    final double cx = ex - GameConfig.arenaCenterX;
+    final double cy = ey - GameConfig.arenaCenterY;
+    final double distFromCenterSq = cx * cx + cy * cy;
+    final double safeCenterR = zone.currentRadius * 0.65;
+    if (distFromCenterSq > 420.0 * 420.0 &&
+        distFromCenterSq > safeCenterR * safeCenterR) {
       _steerToward(GameConfig.arenaCenterX, GameConfig.arenaCenterY, ex, ey);
       return;
     }
@@ -448,37 +489,48 @@ class BotController {
     DangerZone zone, {
     required bool allowFlip,
   }) {
-    LooseOrb? bestMatch;
-    double bestMatchDistSq = 560.0 * 560.0;
-    LooseOrb? bestAny;
-    double bestAnyDistSq = 400.0 * 400.0;
+    final cached = _cachedTargetOrb;
+    final bool cacheValid =
+        cached != null && !cached.isCollected && !cached.isRemoved;
+    if (_orbScanTimer <= 0 || !cacheValid) {
+      _orbScanTimer = 0.12 + _rng.nextDouble() * 0.04;
+      LooseOrb? bestMatch;
+      double bestMatchDistSq = 560.0 * 560.0;
+      LooseOrb? bestAny;
+      double bestAnyDistSq = 400.0 * 400.0;
 
-    for (final orb in looseOrbs) {
-      if (orb.isCollected) continue;
-      if (zone.isOutside(orb.position.x, orb.position.y)) continue;
-      final double dx = orb.position.x - ex;
-      final double dy = orb.position.y - ey;
-      final double dSq = dx * dx + dy * dy;
-      if (orb.polarity == entity.polarity && dSq < bestMatchDistSq) {
-        bestMatchDistSq = dSq;
-        bestMatch = orb;
+      for (final orb in looseOrbs) {
+        if (orb.isCollected || orb.isRemoved) continue;
+        final double dx = orb.position.x - ex;
+        final double dy = orb.position.y - ey;
+        final double dSq = dx * dx + dy * dy;
+        if (dSq >= bestMatchDistSq) continue;
+        if (zone.isOutside(orb.position.x, orb.position.y)) continue;
+        if (orb.polarity == entity.polarity) {
+          bestMatchDistSq = dSq;
+          bestMatch = orb;
+        }
+        if (dSq < bestAnyDistSq) {
+          bestAnyDistSq = dSq;
+          bestAny = orb;
+        }
       }
-      if (dSq < bestAnyDistSq) {
-        bestAnyDistSq = dSq;
-        bestAny = orb;
-      }
+      _cachedTargetOrb = bestMatch ?? bestAny;
+      _cachedTargetFlipNeeded =
+          allowFlip &&
+          _cachedTargetOrb != null &&
+          _cachedTargetOrb!.polarity != entity.polarity;
     }
 
-    if (bestMatch != null) {
-      _steerToward(bestMatch.position.x, bestMatch.position.y, ex, ey);
-    } else if (bestAny != null) {
-      if (allowFlip &&
-          bestAny.polarity != entity.polarity &&
-          _scavengerFlipCooldown <= 0) {
-        entity.tryFlipPolarity();
-        _scavengerFlipCooldown = 1.2;
+    final target = _cachedTargetOrb;
+    if (target != null && !target.isCollected && !target.isRemoved) {
+      if (_cachedTargetFlipNeeded && _scavengerFlipCooldown <= 0) {
+        if (entity.tryFlipPolarity()) {
+          _scavengerFlipCooldown = 1.2;
+          _cachedTargetFlipNeeded = false;
+        }
       }
-      _steerToward(bestAny.position.x, bestAny.position.y, ex, ey);
+      _steerToward(target.position.x, target.position.y, ex, ey);
     } else {
       _moveX = math.cos(_wanderAngle) * 0.7;
       _moveY = math.sin(_wanderAngle) * 0.7;
