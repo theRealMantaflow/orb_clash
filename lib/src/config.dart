@@ -1,0 +1,144 @@
+import 'dart:ui';
+
+/// The two opposing polarities in Orbit Clash.
+enum Polarity {
+  cyan,
+  magenta;
+
+  Polarity get opposite =>
+      this == Polarity.cyan ? Polarity.magenta : Polarity.cyan;
+
+  Color get color =>
+      this == Polarity.cyan ? GameConfig.neonCyan : GameConfig.neonMagenta;
+
+  Color get glowColor => this == Polarity.cyan
+      ? GameConfig.neonCyanGlow
+      : GameConfig.neonMagentaGlow;
+
+  Color get coreDarkColor =>
+      this == Polarity.cyan ? GameConfig.cyanCoreDark : GameConfig.magentaCoreDark;
+
+  String get label => this == Polarity.cyan ? 'CYAN' : 'MAGENTA';
+}
+
+/// Central constants and tuning knobs for Orbit Clash.
+abstract final class GameConfig {
+  // Arena dimensions (world units)
+  static const double arenaWidth = 2400.0;
+  static const double arenaHeight = 2400.0;
+  static const double arenaCenterX = arenaWidth / 2;
+  static const double arenaCenterY = arenaHeight / 2;
+  static const double arenaBorderPadding = 12.0;
+
+  // Color palette
+  static const Color backgroundColor = Color(0xFF0B0E1A);
+  static const Color voidColor = Color(0xFF060811);
+  static const Color hexLineColor = Color(0xFF1A2340);
+  static const Color hexHighlightColor = Color(0xFF233058);
+
+  static const Color neonCyan = Color(0xFF00F0FF);
+  static const Color neonCyanGlow = Color(0x6600F0FF);
+  static const Color cyanCoreDark = Color(0xFF004B59);
+
+  static const Color neonMagenta = Color(0xFFFF00AA);
+  static const Color neonMagentaGlow = Color(0x66FF00AA);
+  static const Color magentaCoreDark = Color(0xFF5A003E);
+
+  static const Color borderGlowPrimary = Color(0xFF00F0FF);
+  static const Color borderGlowSecondary = Color(0xFFFF00AA);
+
+  // Hex grid geometry
+  static const double hexRadius = 64.0;
+  static const double hexStrokeWidth = 1.25;
+
+  // Player core
+  static const double playerRadius = 34.0;
+  static const double baseMoveSpeed = 360.0;
+  static const double moveAcceleration = 11.0;
+  static const double moveDeceleration = 8.5;
+  static const double shotgunMoveSpeedFactor = 0.65; // -35% speed while holding
+
+  // Orbital ring
+  static const int playerStartingOrbs = 5;
+  static const int dummyStartingOrbs = 6;
+  static const int maxOrbitOrbs = 24;
+  static const double baseOrbitRadius = 66.0;
+  static const double orbitOrbRadius = 9.5;
+  static const double orbitAngularSpeed = 2.6;
+  static const double shotgunOrbitMultiplier = 2.0;
+  static const double orbitLerpSpeed = 10.0;
+  static const double shotgunOrbitSpeedMultiplier = 1.65;
+
+  // Loose floor orbs
+  static const int maxLooseOrbs = 70;
+  static const double looseOrbRadius = 8.5;
+  static const double looseOrbSpawnMargin = 95.0;
+  static const double looseOrbReplenishInterval = 0.7;
+  static const double looseOrbFriction = 3.2;
+  static const double orbMagnetRadius = 155.0;
+  static const double orbMagnetSpeed = 520.0;
+  static const double orbCollectRadius = 48.0;
+  static const double orbNudgeRadius = 60.0;
+  static const double orbNudgeForce = 180.0;
+
+  // Shotgun projectiles
+  static const double shotgunProjectileRadius = 10.0;
+  static const double shotgunProjectileSpeed = 880.0;
+  static const double shotgunMaxDistance = 650.0;
+  static const double shotgunFadeStartRatio = 0.70;
+  static const int shotgunTrailLength = 9;
+  static const double shotgunRecoilImpulse = 150.0;
+
+  // Match loop & bots (Milestone 3)
+  static const double matchDuration = 90.0;
+  static const int scavengerBotCount = 7;
+  static const int hunterBotCount = 5;
+  static const int bossBotCount = 3;
+  static const int totalCompetitors =
+      1 + scavengerBotCount + hunterBotCount + bossBotCount;
+
+  // Boss Giants & Crown buff
+  static const double bossRadius = 46.0;
+  static const int bossStartingOrbs = 10;
+  static const double bossSpeedMultiplier = 0.84;
+  static const double bossTurnAcceleration = 4.2;
+  static const double bossTurnDeceleration = 3.8;
+  static const int bossKnockoutLooseOrbCount = 14;
+  static const double crownSpeedBonus = 1.15; // +15% speed
+
+  // Shrinking circular Danger Zone
+  static const double zoneStartRadius = 1200.0;
+  static const double zoneEndRadius = 220.0;
+  static const double zoneDamageInterval = 1.0;
+  static const Color zoneTintColor = Color(0x47FF1844);
+  static const Color zoneEdgeColor = Color(0xFFFF2E55);
+
+  // Combat & match timing
+  static const double stealCooldown = 0.35;
+  static const double bounceCooldown = 0.22;
+  static const double knockbackImpulse = 340.0;
+  static const double matchEndDelay = 0.45;
+  static const int knockoutLooseOrbCount = 8;
+  static const double knockoutScatterMinSpeed = 170.0;
+  static const double knockoutScatterMaxSpeed = 410.0;
+
+  // Cooldowns & animation timings
+  static const double flipCooldown = 0.25;
+  static const double flipFlashDuration = 0.22;
+  static const double eyeLookLerpSpeed = 14.0;
+
+  // Camera
+  static const double targetVisibleWorldHeight = 760.0;
+  static const double cameraFollowLerp = 7.5;
+  static const double cameraMaxZoom = 1.25;
+  static const double cameraMinZoom = 0.65;
+
+  // Controls overlay
+  static const double joystickZoneFraction = 0.65;
+  static const double joystickMaxRadius = 60.0;
+  static const double joystickKnobRadius = 24.0;
+  static const double joystickDeadZone = 0.08;
+  static const String controlsOverlayId = 'controls';
+  static const String matchHudOverlayId = 'match_hud';
+  static const String matchEndOverlayId = 'match_end';
+}
