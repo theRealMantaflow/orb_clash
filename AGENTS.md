@@ -31,6 +31,9 @@
   - **Orb or Shotgun Projectile vs. Enemy Core (Same Polarity):** Harmless bounce/knockback with a ripple effect (forces players to flip to the opposite color before finishing a target).
 
 ## Flame Architecture & State Invariants (Do Not Break)
+- **No Per-Frame Blurs:** NEVER use `MaskFilter.blur`, `BackdropFilter`, or `saveLayer` inside per-frame `render()` loops or HUD widgets. Use layered translucent shapes or pre-baked `ui.Image` / `ui.Picture` caches for neon glows and backgrounds.
+- **Allocation-Free Hot Paths:** Pre-allocate and reuse `Paint`, `Path`, `TextPainter`, and scratch `Vector2` objects outside `update()` and `render()`. Use `distanceToSquared()` and broad-phase checks before nested collision loops.
+- **Throttled HUD Sync:** Never push leaderboard or timer updates to Flutter overlays every frame; throttle HUD `ValueNotifier` updates to at most 5 Hz (every 0.2s) or only on state change.
 - **Single World Space:** ALL gameplay components (`ArenaBackground`, `OrbEntity`, `LooseOrb`, `ShotgunProjectile`, `DangerZone`, particles) MUST be added to `world` (`world.add(...)`), NEVER directly to the root `FlameGame`.
 - **Camera Tracking:** Set `camera.viewfinder.anchor = Anchor.center` and call `camera.follow(player)` whenever a match starts or restarts.
 - **Single Coordinate Origin:** Use one consistent arena coordinate system everywhere (e.g., centered at `(0, 0)` from `-1200` to `+1200`, or `(0, 0)` to `(2400, 2400)` with center `(1200, 1200)`) across movement clamping, orb spawning, bot steering, and `DangerZone`.
