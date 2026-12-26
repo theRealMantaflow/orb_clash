@@ -15,6 +15,12 @@
 - **Loss Condition:** Your run ends immediately if an opposite-polarity enemy orb/projectile hits your core, or if the danger zone ticks while your ring is at 0 orbs.
 - **Meta Objective:** Earn coins from final placement and knockouts to permanently upgrade Starting Orbs, Ring Spin Speed, and Magnet Pickup Radius, and unlock 6 procedural core skins.
 
+## Game Modes (`lib/src/game_mode.dart`)
+- **`GameMode.battleRoyale` (Default):** 16 competitors (Player + 7 Scavengers + 5 Hunters + 3 Boss Giants), 90s countdown, shrinking Danger Zone, no respawns. Win by being last survivor OR Rank #1 when timer hits 0.
+- **`GameMode.survival` (Endless Survival):** Full open arena (Danger Zone disabled), count-up timer, no player respawn. Starts with 6 bots and escalates in waves every 25s (hard cap: 12 simultaneous bots for locked 60 FPS), spawning a Crowned Boss Giant every 45s. Eliminated bots are pruned from `_entities`, `_botControllers`, and `world` to prevent leaks over long runs.
+- **`GameMode.team5v5` (5v5 Team Clash):** 2 teams of 5 (Player + 4 ally bots vs. 5 enemy bots), Danger Zone disabled, 90s match timer, 3-second respawn with 1.5s spawn immunity. First team to 25 KOs (or higher team KO count at 0s) wins.
+- **Team vs. Polarity Visual Rule:** NEVER use Cyan or Magenta for team colors—those belong strictly to Polarity. Use **Team Gold (`#FFD54F`)** for Team 0 (player's team) and **Team Emerald (`#00E676`)** for Team 1 (enemy team), shown via subtle base team rings and nameplate accents (zero `MaskFilter.blur`). Teammates ignore orb clashes, orb steals, projectile hits, and core KOs (keeping only soft core separation).
+
 ## Core Mechanic: Polarity Flip + Ring Shotgun
 - Player Core: A circular entity that can move freely in the arena and has an orbiting ring of small orbs.
 - Two Polarities:
