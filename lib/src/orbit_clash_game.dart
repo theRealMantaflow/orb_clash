@@ -571,6 +571,7 @@ class OrbitClashGame extends FlameGame {
         entity: bot,
         archetype: archetype,
         random: _rng,
+        getDifficulty: () => storage.botDifficultyNormalized,
       ),
     );
     return bot;
@@ -995,6 +996,7 @@ class OrbitClashGame extends FlameGame {
         allEntities: _entities,
         looseOrbs: _looseOrbs,
         zone: zone,
+        projectiles: _projectiles,
       );
     }
 

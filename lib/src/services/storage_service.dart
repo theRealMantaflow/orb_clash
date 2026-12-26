@@ -45,6 +45,7 @@ class StorageService extends ChangeNotifier {
   static const String _kScreenShakeEnabled = 'setting_screen_shake_enabled';
   static const String _kHapticsEnabled = 'setting_haptics_enabled';
   static const String _kLeftHandedMode = 'setting_left_handed_mode';
+  static const String _kBotDifficulty = 'setting_bot_difficulty';
 
   static const String defaultSkinId = 'classic_neon';
   static const String defaultPlayerName = 'You';
@@ -74,6 +75,7 @@ class StorageService extends ChangeNotifier {
   bool _screenShakeEnabled = true;
   bool _hapticsEnabled = true;
   bool _leftHandedMode = false;
+  int _botDifficulty = kDefaultBotDifficulty;
 
   /// Initializes [StorageService] before `GameWidget` mounts.
   static Future<StorageService> init() async {
@@ -130,6 +132,8 @@ class StorageService extends ChangeNotifier {
     _screenShakeEnabled = _prefs.getBool(_kScreenShakeEnabled) ?? true;
     _hapticsEnabled = _prefs.getBool(_kHapticsEnabled) ?? true;
     _leftHandedMode = _prefs.getBool(_kLeftHandedMode) ?? false;
+    _botDifficulty = (_prefs.getInt(_kBotDifficulty) ?? kDefaultBotDifficulty)
+        .clamp(0, kBotDifficulties.length - 1);
   }
 
   static String _sanitizeName(String value) {
@@ -196,6 +200,8 @@ class StorageService extends ChangeNotifier {
   bool get screenShakeEnabled => _screenShakeEnabled;
   bool get hapticsEnabled => _hapticsEnabled;
   bool get leftHandedMode => _leftHandedMode;
+  int get botDifficulty => _botDifficulty;
+  double get botDifficultyNormalized => _botDifficulty / 4.0;
 
   // --- Match Result Persistence ---
   Future<({bool isNewHighScore, bool isNewBestRank})> recordMatchResult({
@@ -345,6 +351,14 @@ class StorageService extends ChangeNotifier {
     if (value == _leftHandedMode) return;
     _leftHandedMode = value;
     await _prefs.setBool(_kLeftHandedMode, _leftHandedMode);
+    notifyListeners();
+  }
+
+  Future<void> setBotDifficulty(int level) async {
+    final clamped = level.clamp(0, kBotDifficulties.length - 1);
+    if (clamped == _botDifficulty) return;
+    _botDifficulty = clamped;
+    await _prefs.setInt(_kBotDifficulty, _botDifficulty);
     notifyListeners();
   }
 

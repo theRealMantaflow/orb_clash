@@ -29,7 +29,7 @@ enum GameMode {
 
   /// Short one-line description for mode selection cards.
   String get tagline => switch (this) {
-    GameMode.battleRoyale => '16 Players • 90s Shrinking Zone',
+    GameMode.battleRoyale => '16 Competitors • 90s Shrinking Zone',
     GameMode.survival => 'Endless Waves • Boss Every 45s',
     GameMode.team5v5 => 'Gold vs Emerald • First to 25 KOs',
   };

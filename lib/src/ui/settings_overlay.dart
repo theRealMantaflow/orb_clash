@@ -80,12 +80,13 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
       child: ListenableBuilder(
         listenable: storage,
         builder: (context, _) {
+          final difficulty = botDifficultyByLevel(storage.botDifficulty);
           return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Left column: Player Name + Reset Progress
+                // Left column: Player Name + Bot Difficulty + Reset Progress
                 Expanded(
                   flex: 5,
                   child: Column(
@@ -100,7 +101,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           letterSpacing: 1.2,
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Row(
                         children: [
                           Expanded(
@@ -111,7 +112,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                               onSubmitted: (_) => _saveName(),
                               style: GoogleFonts.orbitron(
                                 color: Colors.white,
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w700,
                               ),
                               decoration: InputDecoration(
@@ -120,8 +121,8 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                 filled: true,
                                 fillColor: Colors.white.withValues(alpha: 0.06),
                                 contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
+                                  horizontal: 10,
+                                  vertical: 8,
                                 ),
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(10),
@@ -148,14 +149,14 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           ),
                           const SizedBox(width: 8),
                           SizedBox(
-                            height: 38,
+                            height: 36,
                             child: ElevatedButton(
                               onPressed: _saveName,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: GameConfig.neonCyan,
                                 foregroundColor: GameConfig.voidColor,
                                 padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
+                                    const EdgeInsets.symmetric(horizontal: 11),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(10),
                                 ),
@@ -173,9 +174,122 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 9),
                       Container(
-                        padding: const EdgeInsets.all(11),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.04),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: difficulty.color.withValues(alpha: 0.55),
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'BOT DIFFICULTY',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.orbitron(
+                                      color: Colors.white,
+                                      fontSize: 9.2,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.9,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        difficulty.color.withValues(alpha: 0.18),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: difficulty.color,
+                                      width: 1.0,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    difficulty.label,
+                                    style: GoogleFonts.orbitron(
+                                      color: difficulty.color,
+                                      fontSize: 8.2,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 24,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3.5,
+                                  activeTrackColor: difficulty.color,
+                                  inactiveTrackColor: Colors.white12,
+                                  thumbColor: difficulty.color,
+                                  overlayColor:
+                                      difficulty.color.withValues(alpha: 0.2),
+                                  activeTickMarkColor:
+                                      GameConfig.voidColor.withValues(alpha: 0.7),
+                                  inactiveTickMarkColor: Colors.white30,
+                                  tickMarkShape: const RoundSliderTickMarkShape(
+                                    tickMarkRadius: 1.8,
+                                  ),
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 6.5,
+                                  ),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 11,
+                                  ),
+                                ),
+                                child: Slider(
+                                  value: storage.botDifficulty.toDouble(),
+                                  min: 0,
+                                  max: 4,
+                                  divisions: 4,
+                                  onChanged: (val) {
+                                    final int next = val.round();
+                                    if (next != storage.botDifficulty) {
+                                      widget.game.playUiTap();
+                                      storage.setBotDifficulty(next);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                            Text(
+                              difficulty.description,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 9.8,
+                                height: 1.15,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           color: GameConfig.zoneEdgeColor
                               .withValues(alpha: 0.08),
@@ -201,26 +315,26 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                     : (_justReset
                                           ? GameConfig.neonCyan
                                           : Colors.white70),
-                                fontSize: 9.5,
+                                fontSize: 9.2,
                                 fontWeight: FontWeight.w800,
-                                letterSpacing: 0.9,
+                                letterSpacing: 0.85,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 3),
                             const Text(
                               'Clears coins, stats, upgrades, and skins. Keeps your settings.',
                               style: TextStyle(
                                 color: Colors.white54,
-                                fontSize: 10.5,
-                                height: 1.25,
+                                fontSize: 9.8,
+                                height: 1.2,
                               ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 6),
                             Row(
                               children: [
                                 Expanded(
                                   child: SizedBox(
-                                    height: 32,
+                                    height: 30,
                                     child: OutlinedButton(
                                       onPressed: _handleResetTap,
                                       style: OutlinedButton.styleFrom(
@@ -245,7 +359,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                             ? 'CONFIRM RESET'
                                             : 'RESET',
                                         style: GoogleFonts.orbitron(
-                                          fontSize: 9.5,
+                                          fontSize: 9.2,
                                           fontWeight: FontWeight.w800,
                                           letterSpacing: 0.9,
                                         ),
@@ -256,7 +370,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                 if (_confirmingReset) ...[
                                   const SizedBox(width: 8),
                                   SizedBox(
-                                    height: 32,
+                                    height: 30,
                                     child: TextButton(
                                       onPressed: () {
                                         widget.game.playUiTap();
@@ -266,7 +380,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                         'CANCEL',
                                         style: GoogleFonts.orbitron(
                                           color: Colors.white70,
-                                          fontSize: 9.5,
+                                          fontSize: 9.2,
                                           fontWeight: FontWeight.w700,
                                         ),
                                       ),
@@ -316,7 +430,8 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                       _SettingSwitchRow(
                         icon: Icons.touch_app_rounded,
                         label: 'Haptic Feedback',
-                        subtitle: 'Subtle vibration on flip & fire',
+                        subtitle:
+                            'Multi-intensity haptics on flips, clashes & KOs',
                         value: storage.hapticsEnabled,
                         accent: GameConfig.neonMagenta,
                         onChanged: (v) {

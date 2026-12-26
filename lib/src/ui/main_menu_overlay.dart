@@ -42,39 +42,54 @@ class MainMenuOverlay extends StatelessWidget {
         final GameMode mode = storage.selectedMode;
         final Color modeAccent = mode.accentColor;
 
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            child: Column(
-              children: [
-                // Top bar: left stats pinned flush left, icon buttons flush right.
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CoinBadge(coins: storage.coins),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Container(
-                                height: 36.0,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                ),
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: GameConfig.backgroundColor
-                                      .withValues(alpha: 0.88),
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(
-                                    color: modeAccent.withValues(alpha: 0.55),
-                                    width: 1.3,
+        return Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                GameConfig.voidColor.withValues(alpha: 0.50),
+                GameConfig.voidColor.withValues(alpha: 0.36),
+                GameConfig.voidColor.withValues(alpha: 0.50),
+              ],
+            ),
+          ),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              child: Column(
+                children: [
+                  // Top bar: left stats pinned flush left, icon buttons flush right.
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CoinBadge(
+                                coins: storage.coins,
+                                fillOpacity: 0.74,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Container(
+                                  height: 36.0,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
                                   ),
-                                ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: GameConfig.backgroundColor
+                                        .withValues(alpha: 0.74),
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(
+                                      color: modeAccent.withValues(alpha: 0.55),
+                                      width: 1.3,
+                                    ),
+                                  ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -244,6 +259,7 @@ class MainMenuOverlay extends StatelessWidget {
               ],
             ),
           ),
+        ),
         );
       },
     );
@@ -272,7 +288,7 @@ class _ModeSelectorBar extends StatelessWidget {
       height: 34,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: GameConfig.backgroundColor.withValues(alpha: 0.90),
+        color: GameConfig.backgroundColor.withValues(alpha: 0.74),
         borderRadius: BorderRadius.circular(17),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.22),
@@ -372,7 +388,7 @@ class _MenuIconButton extends StatelessWidget {
             height: 36.0,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: GameConfig.backgroundColor.withValues(alpha: 0.90),
+              color: GameConfig.backgroundColor.withValues(alpha: 0.76),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: accent.withValues(alpha: 0.55),
@@ -474,7 +490,7 @@ class _BottomNavButton extends StatelessWidget {
           height: 40,
           padding: const EdgeInsets.symmetric(horizontal: 18),
           decoration: BoxDecoration(
-            color: GameConfig.backgroundColor.withValues(alpha: 0.90),
+            color: GameConfig.backgroundColor.withValues(alpha: 0.76),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: accent.withValues(alpha: 0.72),

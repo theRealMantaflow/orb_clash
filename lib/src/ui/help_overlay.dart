@@ -220,8 +220,8 @@ class _PolarityTab extends StatelessWidget {
             accent: GameConfig.neonCyan,
             items: [
               ('Collect', 'Auto-magnetize matching loose floor orbs (up to 24).'),
-              ('Steal', 'Clash rings to steal 1 matching orb (0.35s cooldown).'),
-              ('Core Bounce', 'Hitting a same-color core harmlessly bounces back.'),
+              ('Steal', 'Move faster during a ring clash to steal 1 orb (0.35s cooldown).'),
+              ('Core Bounce', 'Same-color orbs & shotgun shots knock cores back safely (great for zone shoves!).'),
             ],
           ),
         ),
@@ -255,8 +255,9 @@ class _MatchRulesTab extends StatelessWidget {
               child: _RuleTile(
                 icon: Icons.timer_rounded,
                 accent: GameConfig.neonCyan,
-                title: '90s ARENA',
-                desc: 'Outlast 15 bots. Win as Last Survivor or Rank #1 at 0:00.',
+                title: 'WIN CONDITIONS',
+                desc:
+                    'BR: Last survivor or #1 at 0:00. Survival: Beat your wave & time. 5v5: First to 25 KOs.',
               ),
             ),
             SizedBox(width: 8),
@@ -265,7 +266,8 @@ class _MatchRulesTab extends StatelessWidget {
                 icon: Icons.shield_rounded,
                 accent: Color(0xFFFFD54F),
                 title: 'SPAWN SHIELD',
-                desc: '1.5s golden immunity at start. Collect orbs safely!',
+                desc:
+                    '1.5s golden immunity on start & 5v5 respawn. Collect orbs safely—no combat while shielded.',
               ),
             ),
           ],
@@ -278,7 +280,8 @@ class _MatchRulesTab extends StatelessWidget {
                 icon: Icons.workspace_premium_rounded,
                 accent: Color(0xFFFFD54F),
                 title: 'CROWNED BOSSES',
-                desc: 'Pop giants for 14 orbs & claim the Crown (+15% speed).',
+                desc:
+                    'BR & Survival: Pop giants for 14 orbs & claim the Crown (+15% move speed).',
               ),
             ),
             SizedBox(width: 8),
@@ -286,8 +289,9 @@ class _MatchRulesTab extends StatelessWidget {
               child: _RuleTile(
                 icon: Icons.warning_amber_rounded,
                 accent: GameConfig.zoneEdgeColor,
-                title: 'DANGER ZONE',
-                desc: 'Red circle shrinks all match: -1 orb/s outside, KO at 0.',
+                title: 'DANGER ZONE (BR)',
+                desc:
+                    'Red circle shrinks all match in Battle Royale: -1 orb/s outside, KO at 0.',
               ),
             ),
           ],
@@ -359,7 +363,7 @@ class _ModesTab extends StatelessWidget {
                 accent: GameConfig.neonMagenta,
                 title: 'SURVIVAL',
                 body:
-                    'Full open arena with no zone. Waves escalate every 25s and a Crowned Boss spawns every 45s.',
+                    'Full open arena, no danger zone, one life. Waves escalate every 25s and a Crowned Boss spawns every 45s.',
               ),
             ),
             SizedBox(width: 9),
@@ -369,7 +373,7 @@ class _ModesTab extends StatelessWidget {
                 accent: Color(0xFFFFD54F),
                 title: '5v5 CLASH',
                 body:
-                    'Gold vs Emerald teams, 90s clock, 3s respawn with shield. First team to 25 KOs wins. Teammates never damage each other.',
+                    'Gold vs Emerald teams, 90s clock, 3s respawn with shield. First to 25 KOs (or most at 0:00) wins. No friendly fire.',
               ),
             ),
           ],

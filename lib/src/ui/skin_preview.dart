@@ -13,10 +13,12 @@ class CoinBadge extends StatelessWidget {
     super.key,
     required this.coins,
     this.compact = false,
+    this.fillOpacity = 0.90,
   });
 
   final int coins;
   final bool compact;
+  final double fillOpacity;
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +30,7 @@ class CoinBadge extends StatelessWidget {
       ),
       alignment: compact ? null : Alignment.center,
       decoration: BoxDecoration(
-        color: GameConfig.backgroundColor.withValues(alpha: 0.90),
+        color: GameConfig.backgroundColor.withValues(alpha: fillOpacity),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: const Color(0xFFFFD54F).withValues(alpha: 0.85),

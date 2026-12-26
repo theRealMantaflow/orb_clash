@@ -234,3 +234,60 @@ CoreSkinDef coreSkinById(String skinId) {
   }
   return kCoreSkins.first;
 }
+
+/// Metadata for a discrete bot AI difficulty tier (`0..4`).
+class BotDifficultyDef {
+  const BotDifficultyDef({
+    required this.level,
+    required this.label,
+    required this.description,
+    required this.color,
+  });
+
+  final int level;
+  final String label;
+  final String description;
+  final Color color;
+}
+
+/// All 5 discrete bot difficulty tiers (index `0..4`, default `2` / Normal).
+const List<BotDifficultyDef> kBotDifficulties = [
+  BotDifficultyDef(
+    level: 0,
+    label: 'CHILL',
+    description: 'Relaxed bots, slow reactions',
+    color: Color(0xFF4FC3F7),
+  ),
+  BotDifficultyDef(
+    level: 1,
+    label: 'EASY',
+    description: 'Light pressure, occasional flips',
+    color: Color(0xFF00E676),
+  ),
+  BotDifficultyDef(
+    level: 2,
+    label: 'NORMAL',
+    description: 'Balanced tactical arena bots',
+    color: Color(0xFF00F0FF),
+  ),
+  BotDifficultyDef(
+    level: 3,
+    label: 'SMART',
+    description: 'Fast flips, sharp shotgun timing',
+    color: Color(0xFFFFD54F),
+  ),
+  BotDifficultyDef(
+    level: 4,
+    label: 'RUTHLESS',
+    description: 'Relentless hunters, near-instant reactions',
+    color: Color(0xFFFF00AA),
+  ),
+];
+
+/// Default bot difficulty tier index (`2` = Normal).
+const int kDefaultBotDifficulty = 2;
+
+/// Returns the [BotDifficultyDef] for [level], clamped to `0..4`.
+BotDifficultyDef botDifficultyByLevel(int level) {
+  return kBotDifficulties[level.clamp(0, kBotDifficulties.length - 1)];
+}
