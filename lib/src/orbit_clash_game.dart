@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
-// import 'dart:ui';
+import 'dart:ui';
 
 import 'package:flame/components.dart';
 import 'package:flame/game.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
 import 'components/arena_background.dart';
 import 'components/bot_controller.dart';
@@ -15,6 +14,8 @@ import 'components/orb_entity.dart';
 import 'components/particle_effects.dart';
 import 'components/shotgun_projectile.dart';
 import 'config.dart';
+import 'services/audio_service.dart';
+import 'services/haptic_service.dart';
 import 'services/storage_service.dart';
 
 /// Top-level app/game state machine (matches AGENTS.md spec).
@@ -98,13 +99,20 @@ class MatchResult {
 /// bots) arena, shrinking danger zone, 90-second match loop, leaderboard,
 /// persistence, and HUD overlays.
 class OrbitClashGame extends FlameGame {
-  OrbitClashGame({required this.storage})
-    : super(
-        world: World(),
-        camera: CameraComponent(),
-      );
+  OrbitClashGame({
+    required this.storage,
+    required this.audio,
+    required this.haptics,
+  }) : super(
+         world: World(),
+         camera: CameraComponent(),
+       ) {
+    storage.addListener(_onStorageChanged);
+  }
 
   final StorageService storage;
+  final AudioService audio;
+  final HapticService haptics;
   final math.Random _rng = math.Random();
 
   DangerZone? _dangerZone;
@@ -126,12 +134,114 @@ class OrbitClashGame extends FlameGame {
   MatchResult? _pendingResult;
 
   double _menuTime = 0.0;
+  double _hitStopTimer = 0.0;
+
+  // Deterministic undo-before-super camera shake state so FollowBehavior
+  // never drifts or cancels out the tremor.
+  double _shakeAmplitude = 0.0;
+  double _shakeDuration = 0.0;
+  double _shakeRemaining = 0.0;
+  double _appliedShakeX = 0.0;
+  double _appliedShakeY = 0.0;
+  double _shakeTime = 0.0;
+
   double _replenishTimer = 0.0;
   double _leaderboardTimer = 0.0;
   double _killFeedTimer = 0.0;
   int _killFeedSeq = 0;
   int _lastReportedSeconds = GameConfig.matchDuration.ceil();
   double _lastReportedCooldown = 0.0;
+
+  void _onStorageChanged() {
+    if (!storage.screenShakeEnabled) {
+      _clearCameraShake();
+    }
+  }
+
+  /// Subtle click sound + crisp light tick haptic for menu & modal buttons.
+  void playUiTap() {
+    audio.playUiTap();
+    haptics.uiTap();
+  }
+
+  void _triggerCameraShake({
+    required double amplitude,
+    required double duration,
+  }) {
+    if (!storage.screenShakeEnabled || duration <= 0.0 || amplitude <= 0.0) {
+      return;
+    }
+    final double currentIntensity = _shakeDuration > 0.0 && _shakeRemaining > 0.0
+        ? _shakeAmplitude *
+              ((_shakeRemaining / _shakeDuration) *
+                  (_shakeRemaining / _shakeDuration))
+        : 0.0;
+    if (amplitude >= currentIntensity) {
+      _shakeAmplitude = amplitude;
+      _shakeDuration = duration;
+      _shakeRemaining = duration;
+    }
+  }
+
+  void _removeAppliedShake() {
+    if (_appliedShakeX != 0.0 || _appliedShakeY != 0.0) {
+      camera.viewfinder.position.x -= _appliedShakeX;
+      camera.viewfinder.position.y -= _appliedShakeY;
+      _appliedShakeX = 0.0;
+      _appliedShakeY = 0.0;
+    }
+  }
+
+  void _clearCameraShake() {
+    _removeAppliedShake();
+    _shakeAmplitude = 0.0;
+    _shakeDuration = 0.0;
+    _shakeRemaining = 0.0;
+  }
+
+  void _applyCameraShake(double dt) {
+    if (!storage.screenShakeEnabled) {
+      _clearCameraShake();
+      return;
+    }
+    if (_shakeRemaining <= 0.0 || _shakeDuration <= 0.0) {
+      _shakeAmplitude = 0.0;
+      _shakeDuration = 0.0;
+      _shakeRemaining = 0.0;
+      return;
+    }
+
+    _shakeRemaining = math.max(0.0, _shakeRemaining - dt);
+    if (_shakeRemaining <= 0.0) {
+      _shakeAmplitude = 0.0;
+      _shakeDuration = 0.0;
+      return;
+    }
+
+    _shakeTime += dt;
+    final double progress = _shakeRemaining / _shakeDuration;
+    final double intensity = _shakeAmplitude * progress * progress;
+
+    // High-frequency mixed sine + jitter so every frame reads clearly on mobile.
+    final double dirX =
+        math.sin(_shakeTime * 79.0) * 0.65 + (_rng.nextDouble() * 2.0 - 1.0) * 0.35;
+    final double dirY =
+        math.cos(_shakeTime * 93.0) * 0.65 + (_rng.nextDouble() * 2.0 - 1.0) * 0.35;
+    _appliedShakeX = dirX * intensity;
+    _appliedShakeY = dirY * intensity;
+
+    camera.viewfinder.position.x += _appliedShakeX;
+    camera.viewfinder.position.y += _appliedShakeY;
+  }
+
+  bool _isNearPlayer(double x, double y, {double maxDist = 560.0}) {
+    final p = _player;
+    final double refX = p != null ? p.position.x : camera.viewfinder.position.x;
+    final double refY = p != null ? p.position.y : camera.viewfinder.position.y;
+    final double dx = x - refX;
+    final double dy = y - refY;
+    return (dx * dx + dy * dy) <= maxDist * maxDist;
+  }
 
   // All-time high score sourced directly from persistent storage.
   int get highScore => storage.highScore;
@@ -209,6 +319,8 @@ class OrbitClashGame extends FlameGame {
     _player = null;
     _phase = MatchPhase.finished;
     _gameState = GameState.menu;
+    _hitStopTimer = 0.0;
+    _clearCameraShake();
     gameStateNotifier.value = GameState.menu;
     _dangerZone?.isActive = false;
     _dangerZone?.reset();
@@ -391,8 +503,11 @@ class OrbitClashGame extends FlameGame {
 
   /// Starts a fresh match from the menu, pause modal, or results screen.
   void startMatch() {
+    playUiTap();
     resumeEngine();
     _clearWorldObjects();
+    _hitStopTimer = 0.0;
+    _clearCameraShake();
 
     _dangerZone?.isActive = true;
     _setupMatchEntities();
@@ -427,9 +542,11 @@ class OrbitClashGame extends FlameGame {
   /// Pauses the active match and opens the Pause modal.
   void pauseMatch() {
     if (_gameState != GameState.playing || _phase != MatchPhase.playing) return;
+    playUiTap();
     _player?.setMoveInput(0, 0);
     _player?.cancelShotgunCharge();
     shotgunHeldNotifier.value = false;
+    _clearCameraShake();
 
     _gameState = GameState.paused;
     gameStateNotifier.value = GameState.paused;
@@ -443,6 +560,7 @@ class OrbitClashGame extends FlameGame {
   /// Resumes a paused match.
   void resumeMatch() {
     if (_gameState != GameState.paused) return;
+    playUiTap();
     overlays.remove(GameConfig.helpOverlayId);
     overlays.remove(GameConfig.settingsOverlayId);
     overlays.remove(GameConfig.pauseOverlayId);
@@ -454,6 +572,7 @@ class OrbitClashGame extends FlameGame {
 
   /// Abandons the current match/results screen and returns to the animated menu.
   void returnToMenu() {
+    playUiTap();
     resumeEngine();
     overlays.remove(GameConfig.controlsOverlayId);
     overlays.remove(GameConfig.matchHudOverlayId);
@@ -472,37 +591,53 @@ class OrbitClashGame extends FlameGame {
 
   // Modal helpers (work identically from Main Menu and Pause Menu).
   void openHelp() {
+    playUiTap();
     if (!overlays.isActive(GameConfig.helpOverlayId)) {
       overlays.add(GameConfig.helpOverlayId);
     }
   }
 
-  void closeHelp() => overlays.remove(GameConfig.helpOverlayId);
+  void closeHelp() {
+    playUiTap();
+    overlays.remove(GameConfig.helpOverlayId);
+  }
 
   void openSettings() {
+    playUiTap();
     if (!overlays.isActive(GameConfig.settingsOverlayId)) {
       overlays.add(GameConfig.settingsOverlayId);
     }
   }
 
-  void closeSettings() => overlays.remove(GameConfig.settingsOverlayId);
+  void closeSettings() {
+    playUiTap();
+    overlays.remove(GameConfig.settingsOverlayId);
+  }
 
   void openShop({int initialTab = 0}) {
+    playUiTap();
     shopTabNotifier.value = initialTab;
     if (!overlays.isActive(GameConfig.shopOverlayId)) {
       overlays.add(GameConfig.shopOverlayId);
     }
   }
 
-  void closeShop() => overlays.remove(GameConfig.shopOverlayId);
+  void closeShop() {
+    playUiTap();
+    overlays.remove(GameConfig.shopOverlayId);
+  }
 
   void openStore() {
+    playUiTap();
     if (!overlays.isActive(GameConfig.storeOverlayId)) {
       overlays.add(GameConfig.storeOverlayId);
     }
   }
 
-  void closeStore() => overlays.remove(GameConfig.storeOverlayId);
+  void closeStore() {
+    playUiTap();
+    overlays.remove(GameConfig.storeOverlayId);
+  }
 
   @override
   void onGameResize(Vector2 size) {
@@ -524,6 +659,17 @@ class OrbitClashGame extends FlameGame {
 
   @override
   void update(double dt) {
+    // Undo previously applied tremor before FollowBehavior or hit-stop runs so
+    // the base camera position never drifts or cancels the shake offset.
+    _removeAppliedShake();
+
+    // Brief 45ms hit-stop freeze on knockouts involving the player.
+    if (_hitStopTimer > 0.0) {
+      _hitStopTimer = math.max(0.0, _hitStopTimer - dt);
+      _applyCameraShake(dt);
+      return;
+    }
+
     super.update(dt);
 
     if (_gameState == GameState.menu) {
@@ -543,11 +689,13 @@ class OrbitClashGame extends FlameGame {
     }
 
     if (_phase == MatchPhase.finished || _gameState == GameState.results) {
+      _applyCameraShake(dt);
       return;
     }
 
     if (_phase == MatchPhase.ending) {
       _matchEndDelayTimer -= dt;
+      _applyCameraShake(dt);
       if (_matchEndDelayTimer <= 0) {
         _phase = MatchPhase.finished;
         _gameState = GameState.results;
@@ -618,6 +766,9 @@ class OrbitClashGame extends FlameGame {
       _lastReportedCooldown = clampedProgress;
       flipCooldownProgressNotifier.value = clampedProgress;
     }
+
+    // Apply decaying camera shake AFTER FollowBehavior updated viewfinder.
+    _applyCameraShake(dt);
   }
 
   void _updateMenuBackdrop(double dt) {
@@ -996,6 +1147,9 @@ class OrbitClashGame extends FlameGame {
             if (entity.tryAddOrb(initialPop: 0.2)) {
               orb.isCollected = true;
               orb.removeFromParent();
+              if (identical(entity, _player)) {
+                audio.playOrbPickup();
+              }
               world.add(
                 SparkBurst(
                   x: orb.position.x,
@@ -1078,6 +1232,16 @@ class OrbitClashGame extends FlameGame {
                   orbB.isDead = true;
                   a.recordHitBy(b);
                   b.recordHitBy(a);
+                  a.triggerFlinchEyes();
+                  b.triggerFlinchEyes();
+                  final bool involvesPlayer =
+                      identical(a, _player) || identical(b, _player);
+                  if (involvesPlayer) {
+                    audio.playOrbClash();
+                    haptics.clash();
+                  } else if (_isNearPlayer(mx, my, maxDist: 520.0)) {
+                    audio.playOrbClash();
+                  }
                   world.add(
                     SparkBurst(
                       x: mx,
@@ -1101,17 +1265,35 @@ class OrbitClashGame extends FlameGame {
                   if (aSteals) {
                     orbB.isDead = true;
                     b.recordHitBy(a);
+                    b.triggerFlinchEyes();
                     a.tryAddOrb(initialPop: 1.45);
                     a.stealCooldownRemaining = GameConfig.stealCooldown;
                     b.stealCooldownRemaining = GameConfig.stealCooldown;
+                    final bool involvesPlayer =
+                        identical(a, _player) || identical(b, _player);
+                    if (involvesPlayer) {
+                      audio.playOrbSteal();
+                      haptics.steal();
+                    } else if (_isNearPlayer(mx, my, maxDist: 480.0)) {
+                      audio.playOrbSteal();
+                    }
                     _spawnStealFeedback(mx, my, a.polarity.color);
                     break;
                   } else if (bSteals) {
                     orbA.isDead = true;
                     a.recordHitBy(b);
+                    a.triggerFlinchEyes();
                     b.tryAddOrb(initialPop: 1.45);
                     a.stealCooldownRemaining = GameConfig.stealCooldown;
                     b.stealCooldownRemaining = GameConfig.stealCooldown;
+                    final bool involvesPlayer =
+                        identical(a, _player) || identical(b, _player);
+                    if (involvesPlayer) {
+                      audio.playOrbSteal();
+                      haptics.steal();
+                    } else if (_isNearPlayer(mx, my, maxDist: 480.0)) {
+                      audio.playOrbSteal();
+                    }
                     _spawnStealFeedback(mx, my, b.polarity.color);
                     break;
                   }
@@ -1213,7 +1395,16 @@ class OrbitClashGame extends FlameGame {
               proj.isActive = false;
               proj.removeFromParent();
               target.recordHitBy(proj.owner);
+              target.triggerFlinchEyes();
               target.pruneDeadOrbs();
+              final bool involvesPlayer =
+                  identical(target, _player) || identical(proj.owner, _player);
+              if (involvesPlayer) {
+                audio.playOrbClash();
+                haptics.clash();
+              } else if (_isNearPlayer(px, py, maxDist: 520.0)) {
+                audio.playOrbClash();
+              }
               world.add(
                 SparkBurst(
                   x: (px + orb.worldX) * 0.5,
@@ -1361,9 +1552,10 @@ class OrbitClashGame extends FlameGame {
               : null);
     final bool byZoneKnock = directKiller == null && killer != null;
 
-    // Apply killer credit and peakScore BEFORE freezing any MatchResult.
+    // Apply killer credit, happy/smug eyes, and peakScore BEFORE freezing MatchResult.
     if (killer != null) {
       killer.knockouts += 1;
+      killer.triggerHappyEyes(duration: 1.2);
       killer.syncPeakScore();
     }
 
@@ -1497,6 +1689,26 @@ class OrbitClashGame extends FlameGame {
     aliveCountNotifier.value = _countAlive();
     _refreshLeaderboard();
 
+    // Knockout juice: audio (proximity gated), heavy double-thump haptics,
+    // high-impact world-space shake & 45ms hit-stop.
+    final bool playerKill = killer != null && identical(killer, _player);
+    if (playerKill || isPlayerEliminated) {
+      final bool isBossOrPlayerDeath = wasBoss || isPlayerEliminated;
+      audio.playKnockout(volume: 1.0);
+      _triggerCameraShake(
+        amplitude: isBossOrPlayerDeath ? 44.0 : 30.0,
+        duration: isBossOrPlayerDeath ? 0.42 : 0.28,
+      );
+      _hitStopTimer = 0.045;
+      haptics.knockout(isBossOrPlayerDeath: isBossOrPlayerDeath);
+    } else if (_isNearPlayer(x, y, maxDist: 720.0)) {
+      audio.playKnockout(volume: 0.56);
+      _triggerCameraShake(
+        amplitude: wasBoss ? 22.0 : 14.0,
+        duration: wasBoss ? 0.26 : 0.18,
+      );
+    }
+
     if (frozenPlayerResult != null) {
       hasCrownNotifier.value = false;
       shotgunHeldNotifier.value = false;
@@ -1512,6 +1724,20 @@ class OrbitClashGame extends FlameGame {
   ) {
     final double sx = shooter.position.x;
     final double sy = shooter.position.y;
+
+    if (identical(shooter, _player)) {
+      final int orbCount = angles.length;
+      final double scaledAmp =
+          orbCount >= 10
+              ? 28.0
+              : (18.0 + ((orbCount - 1).clamp(0, 9) / 9.0) * 10.0);
+      audio.playShotgunFire(volume: 0.92);
+      _triggerCameraShake(amplitude: scaledAmp, duration: 0.20);
+      haptics.shotgunFire(orbCount);
+    } else if (_isNearPlayer(sx, sy, maxDist: 620.0)) {
+      audio.playShotgunFire(volume: 0.48);
+      _triggerCameraShake(amplitude: 9.0, duration: 0.14);
+    }
 
     for (final angle in angles) {
       final double dx = math.cos(angle);
@@ -1567,9 +1793,8 @@ class OrbitClashGame extends FlameGame {
       polarityNotifier.value = currentPlayer.polarity;
       flipCooldownProgressNotifier.value = 1.0;
       _lastReportedCooldown = 1.0;
-      if (storage.hapticsEnabled) {
-        HapticFeedback.lightImpact();
-      }
+      audio.playPolarityFlip();
+      haptics.flip();
     }
   }
 
@@ -1582,11 +1807,7 @@ class OrbitClashGame extends FlameGame {
         currentPlayer == null) {
       return;
     }
-    final bool wasCharging = currentPlayer.isChargingShotgun;
     currentPlayer.setShotgunCharging(held);
-    if (wasCharging && !held && storage.hapticsEnabled) {
-      HapticFeedback.mediumImpact();
-    }
     if (shotgunHeldNotifier.value != held) {
       shotgunHeldNotifier.value = held;
     }
@@ -1594,6 +1815,7 @@ class OrbitClashGame extends FlameGame {
 
   @override
   void onRemove() {
+    storage.removeListener(_onStorageChanged);
     gameStateNotifier.dispose();
     shopTabNotifier.dispose();
     polarityNotifier.dispose();

@@ -39,7 +39,10 @@ class _HelpOverlayState extends State<HelpOverlay> {
                   icon: Icons.sports_esports_rounded,
                   selected: _tab == 0,
                   accent: GameConfig.neonCyan,
-                  onTap: () => setState(() => _tab = 0),
+                  onTap: () {
+                    widget.game.playUiTap();
+                    setState(() => _tab = 0);
+                  },
                 ),
                 const SizedBox(width: 8),
                 _HelpTab(
@@ -47,7 +50,10 @@ class _HelpOverlayState extends State<HelpOverlay> {
                   icon: Icons.sync_rounded,
                   selected: _tab == 1,
                   accent: GameConfig.neonMagenta,
-                  onTap: () => setState(() => _tab = 1),
+                  onTap: () {
+                    widget.game.playUiTap();
+                    setState(() => _tab = 1);
+                  },
                 ),
                 const SizedBox(width: 8),
                 _HelpTab(
@@ -55,7 +61,10 @@ class _HelpOverlayState extends State<HelpOverlay> {
                   icon: Icons.emoji_events_rounded,
                   selected: _tab == 2,
                   accent: const Color(0xFFFFD54F),
-                  onTap: () => setState(() => _tab = 2),
+                  onTap: () {
+                    widget.game.playUiTap();
+                    setState(() => _tab = 2);
+                  },
                 ),
               ],
             ),

@@ -183,6 +183,22 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   double _pulseTime = 0.0;
   double _blinkTimer = 3.2;
   double _blinkProgress = 0.0;
+  double _happyEyeTimer = 0.0;
+  double _flinchEyeTimer = 0.0;
+
+  /// Shows joyful/smug `^ ^` eyes briefly after scoring a knockout.
+  void triggerHappyEyes({double duration = 1.2}) {
+    if (duration > _happyEyeTimer) {
+      _happyEyeTimer = duration;
+    }
+  }
+
+  /// Shows brief `> <` flinch eyes when an orb is stolen or shattered.
+  void triggerFlinchEyes({double duration = 0.34}) {
+    if (duration > _flinchEyeTimer) {
+      _flinchEyeTimer = duration;
+    }
+  }
 
   painting.TextPainter? _namePainter;
 
@@ -261,6 +277,12 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   final ui.Paint _eyeGlintPaint = ui.Paint()
     ..color = const ui.Color(0xFFFFFFFF)
     ..style = ui.PaintingStyle.fill;
+  final ui.Paint _exprStrokePaint = ui.Paint()
+    ..color = const ui.Color(0xFF070A14)
+    ..style = ui.PaintingStyle.stroke
+    ..strokeCap = ui.StrokeCap.round
+    ..strokeJoin = ui.StrokeJoin.round;
+  final ui.Path _exprPath = ui.Path();
   final ui.Paint _specularPaint = ui.Paint()
     ..color = const ui.Color(0x48FFFFFF)
     ..style = ui.PaintingStyle.fill;
@@ -510,6 +532,12 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     }
     if (zoneHurtFlash > 0) {
       zoneHurtFlash = math.max(0.0, zoneHurtFlash - dt);
+    }
+    if (_happyEyeTimer > 0) {
+      _happyEyeTimer = math.max(0.0, _happyEyeTimer - dt);
+    }
+    if (_flinchEyeTimer > 0) {
+      _flinchEyeTimer = math.max(0.0, _flinchEyeTimer - dt);
     }
 
     // Update occasional cartoon eye blink.
@@ -878,27 +906,85 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     final double py = lx;
 
     final bool isSlime = skinId == 'cute_slime';
-    final double slimeBounce = isSlime
-        ? (1.0 + 0.08 * math.sin(_pulseTime * 7.5))
-        : 1.0;
-
     final double forwardOffset = radius * 0.30;
     final double eyeSeparation = radius * (isSlime ? 0.31 : 0.28);
     final double eyeRadius = radius * (isSlime ? 0.265 : 0.23);
 
+    // 1. Brief flinch eyes (`> <`) when an orb is stolen or shattered.
+    if (_flinchEyeTimer > 0.0) {
+      _exprStrokePaint
+        ..color = const ui.Color(0xFF070A14)
+        ..strokeWidth = math.max(2.6, radius * 0.11);
+      final double ew = eyeRadius * 0.95;
+      final double eh = eyeRadius * 0.68;
+
+      for (int s = -1; s <= 1; s += 2) {
+        final double ex = center.dx + lx * forwardOffset + px * eyeSeparation * s;
+        final double ey = center.dy + ly * forwardOffset + py * eyeSeparation * s;
+        // Point inward toward nose bridge (`>` on left eye, `<` on right eye).
+        final double outerX = ex + px * ew * s * 0.72;
+        final double innerX = ex - px * ew * s * 0.55;
+        final double outerY = ey + py * ew * s * 0.72;
+        final double innerY = ey - py * ew * s * 0.55;
+        final double upX = lx * eh;
+        final double upY = ly * eh;
+
+        _exprPath
+          ..reset()
+          ..moveTo(outerX + upX, outerY + upY)
+          ..lineTo(innerX, innerY)
+          ..lineTo(outerX - upX, outerY - upY);
+        canvas.drawPath(_exprPath, _exprStrokePaint);
+      }
+      return;
+    }
+
+    // 2. Happy/smug eyes (`^ ^`) for 1.2s after scoring a KO.
+    if (_happyEyeTimer > 0.0) {
+      _exprStrokePaint
+        ..color = const ui.Color(0xFF070A14)
+        ..strokeWidth = math.max(2.8, radius * 0.12);
+      final double archW = eyeRadius * 1.12;
+      final double archH = eyeRadius * 0.85;
+
+      for (int s = -1; s <= 1; s += 2) {
+        final double ex = center.dx + lx * forwardOffset + px * eyeSeparation * s;
+        final double ey = center.dy + ly * forwardOffset + py * eyeSeparation * s;
+        final double leftX = ex - px * archW * 0.68;
+        final double leftY = ey - py * archW * 0.68;
+        final double rightX = ex + px * archW * 0.68;
+        final double rightY = ey + py * archW * 0.68;
+        final double peakX = ex + lx * archH;
+        final double peakY = ey + ly * archH;
+
+        _exprPath
+          ..reset()
+          ..moveTo(leftX, leftY)
+          ..quadraticBezierTo(peakX, peakY, rightX, rightY);
+        canvas.drawPath(_exprPath, _exprStrokePaint);
+      }
+      return;
+    }
+
+    final double slimeBounce = isSlime
+        ? (1.0 + 0.08 * math.sin(_pulseTime * 7.5))
+        : 1.0;
+
     final double blinkAmount = _blinkProgress <= 1.0
         ? _blinkProgress
         : (2.0 - _blinkProgress);
-    final double eyeScaleY = (1.0 - blinkAmount * 0.88).clamp(0.12, 1.0);
-    final double chargeScaleY = _isChargingShotgun ? 0.80 : 1.0;
+    final double eyeScaleY = _isChargingShotgun
+        ? 1.18
+        : (1.0 - blinkAmount * 0.88).clamp(0.12, 1.0);
+    final double eyeWidthMult = _isChargingShotgun ? 1.12 : 1.0;
 
     final double eyeH =
-        eyeRadius * (isSlime ? 2.15 : 2.0) * eyeScaleY * chargeScaleY * slimeBounce;
-    final double eyeW = eyeRadius * (isSlime ? 1.88 : 1.78);
+        eyeRadius * (isSlime ? 2.15 : 2.0) * eyeScaleY * slimeBounce;
+    final double eyeW = eyeRadius * (isSlime ? 1.88 : 1.78) * eyeWidthMult;
     final double pupilRadius =
-        eyeRadius * (_isChargingShotgun ? 0.56 : (isSlime ? 0.54 : 0.48));
-    final double pupilOffsetX = lx * eyeRadius * 0.28;
-    final double pupilOffsetY = ly * eyeRadius * 0.22;
+        eyeRadius * (_isChargingShotgun ? 0.42 : (isSlime ? 0.54 : 0.48));
+    final double pupilOffsetX = lx * eyeRadius * (_isChargingShotgun ? 0.34 : 0.28);
+    final double pupilOffsetY = ly * eyeRadius * (_isChargingShotgun ? 0.28 : 0.22);
     final double glintOffset = pupilRadius * 0.32;
     final double glintRadius = pupilRadius * (isSlime ? 0.42 : 0.34);
 
@@ -932,6 +1018,23 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
             _eyeGlintPaint,
           );
         }
+      }
+
+      // Focused determined brow ticks while charging Shotgun.
+      if (_isChargingShotgun) {
+        _exprStrokePaint
+          ..color = const ui.Color(0xFF070A14)
+          ..strokeWidth = math.max(2.2, radius * 0.085);
+        final double browY = eyeRadius * 1.15;
+        final double bxOuter = ex + lx * browY * 1.05 + px * eyeW * 0.48 * s;
+        final double byOuter = ey + ly * browY * 1.05 + py * eyeW * 0.48 * s;
+        final double bxInner = ex + lx * browY * 0.62 - px * eyeW * 0.34 * s;
+        final double byInner = ey + ly * browY * 0.62 - py * eyeW * 0.34 * s;
+        canvas.drawLine(
+          ui.Offset(bxOuter, byOuter),
+          ui.Offset(bxInner, byInner),
+          _exprStrokePaint,
+        );
       }
     }
   }

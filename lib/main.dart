@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import 'src/config.dart';
 import 'src/orbit_clash_game.dart';
+import 'src/services/audio_service.dart';
+import 'src/services/haptic_service.dart';
 import 'src/services/storage_service.dart';
 import 'src/ui/controls_overlay.dart';
 import 'src/ui/help_overlay.dart';
@@ -22,21 +24,42 @@ Future<void> main() async {
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
   final storage = await StorageService.init();
+  final audio = AudioService(storage: storage);
+  await audio.init();
+  final haptics = HapticService(storage: storage);
+  await haptics.init();
 
-  runApp(OrbitClashApp(storage: storage));
+  runApp(OrbitClashApp(storage: storage, audio: audio, haptics: haptics));
 }
 
 class OrbitClashApp extends StatefulWidget {
-  const OrbitClashApp({super.key, required this.storage});
+  const OrbitClashApp({
+    super.key,
+    required this.storage,
+    required this.audio,
+    required this.haptics,
+  });
 
   final StorageService storage;
+  final AudioService audio;
+  final HapticService haptics;
 
   @override
   State<OrbitClashApp> createState() => _OrbitClashAppState();
 }
 
 class _OrbitClashAppState extends State<OrbitClashApp> {
-  late final OrbitClashGame _game = OrbitClashGame(storage: widget.storage);
+  late final OrbitClashGame _game = OrbitClashGame(
+    storage: widget.storage,
+    audio: widget.audio,
+    haptics: widget.haptics,
+  );
+
+  @override
+  void dispose() {
+    widget.audio.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

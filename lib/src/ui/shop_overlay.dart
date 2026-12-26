@@ -68,7 +68,10 @@ class _ShopOverlayState extends State<ShopOverlay> {
                       icon: Icons.upgrade_rounded,
                       accent: GameConfig.neonCyan,
                       selected: _tab == 0,
-                      onTap: () => game.shopTabNotifier.value = 0,
+                      onTap: () {
+                        game.playUiTap();
+                        game.shopTabNotifier.value = 0;
+                      },
                     ),
                     const SizedBox(width: 10),
                     _ShopTabButton(
@@ -76,15 +79,18 @@ class _ShopOverlayState extends State<ShopOverlay> {
                       icon: Icons.palette_rounded,
                       accent: GameConfig.neonMagenta,
                       selected: _tab == 1,
-                      onTap: () => game.shopTabNotifier.value = 1,
+                      onTap: () {
+                        game.playUiTap();
+                        game.shopTabNotifier.value = 1;
+                      },
                     ),
                   ],
                 ),
                 const SizedBox(height: 10),
                 Expanded(
                   child: _tab == 0
-                      ? _UpgradesTab(storage: storage)
-                      : _SkinsTab(storage: storage),
+                      ? _UpgradesTab(storage: storage, onTapSound: game.playUiTap)
+                      : _SkinsTab(storage: storage, onTapSound: game.playUiTap),
                 ),
               ],
             ),
@@ -156,9 +162,10 @@ class _ShopTabButton extends StatelessWidget {
 }
 
 class _UpgradesTab extends StatelessWidget {
-  const _UpgradesTab({required this.storage});
+  const _UpgradesTab({required this.storage, required this.onTapSound});
 
   final StorageService storage;
+  final VoidCallback onTapSound;
 
   @override
   Widget build(BuildContext context) {
@@ -170,6 +177,7 @@ class _UpgradesTab extends StatelessWidget {
             child: _UpgradeCard(
               type: UpgradeType.startingOrbs,
               storage: storage,
+              onTapSound: onTapSound,
               icon: Icons.scatter_plot_rounded,
               title: 'STARTING ORBS',
               accent: GameConfig.neonCyan,
@@ -181,6 +189,7 @@ class _UpgradesTab extends StatelessWidget {
             child: _UpgradeCard(
               type: UpgradeType.spinSpeed,
               storage: storage,
+              onTapSound: onTapSound,
               icon: Icons.rotate_right_rounded,
               title: 'RING SPIN SPEED',
               accent: GameConfig.neonMagenta,
@@ -193,6 +202,7 @@ class _UpgradesTab extends StatelessWidget {
             child: _UpgradeCard(
               type: UpgradeType.magnetRadius,
               storage: storage,
+              onTapSound: onTapSound,
               icon: Icons.track_changes_rounded,
               title: 'MAGNET RADIUS',
               accent: const Color(0xFFFFD54F),
@@ -210,6 +220,7 @@ class _UpgradeCard extends StatelessWidget {
   const _UpgradeCard({
     required this.type,
     required this.storage,
+    required this.onTapSound,
     required this.icon,
     required this.title,
     required this.accent,
@@ -218,6 +229,7 @@ class _UpgradeCard extends StatelessWidget {
 
   final UpgradeType type;
   final StorageService storage;
+  final VoidCallback onTapSound;
   final IconData icon;
   final String title;
   final Color accent;
@@ -301,7 +313,12 @@ class _UpgradeCard extends StatelessWidget {
             width: double.infinity,
             height: 36,
             child: ElevatedButton(
-              onPressed: canAfford ? () => storage.purchaseUpgrade(type) : null,
+              onPressed: canAfford
+                  ? () {
+                      onTapSound();
+                      storage.purchaseUpgrade(type);
+                    }
+                  : null,
               style: ElevatedButton.styleFrom(
                 backgroundColor: isMaxed
                     ? Colors.white12
@@ -356,9 +373,10 @@ class _UpgradeCard extends StatelessWidget {
 }
 
 class _SkinsTab extends StatelessWidget {
-  const _SkinsTab({required this.storage});
+  const _SkinsTab({required this.storage, required this.onTapSound});
 
   final StorageService storage;
+  final VoidCallback onTapSound;
 
   @override
   Widget build(BuildContext context) {
@@ -439,9 +457,15 @@ class _SkinsTab extends StatelessWidget {
                         onPressed: equipped
                             ? null
                             : (unlocked
-                                  ? () => storage.equipSkin(skin.id)
+                                  ? () {
+                                      onTapSound();
+                                      storage.equipSkin(skin.id);
+                                    }
                                   : (canAfford
-                                        ? () => storage.purchaseSkin(skin.id)
+                                        ? () {
+                                            onTapSound();
+                                            storage.purchaseSkin(skin.id);
+                                          }
                                         : null)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: equipped

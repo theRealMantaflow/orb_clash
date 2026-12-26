@@ -36,6 +36,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
   }
 
   Future<void> _saveName() async {
+    widget.game.playUiTap();
     await widget.game.storage.setPlayerName(_nameController.text);
     if (!mounted) return;
     final sanitized = widget.game.storage.playerName;
@@ -46,6 +47,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
   }
 
   Future<void> _handleResetTap() async {
+    widget.game.playUiTap();
     if (!_confirmingReset) {
       setState(() {
         _confirmingReset = true;
@@ -256,9 +258,10 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                                   SizedBox(
                                     height: 32,
                                     child: TextButton(
-                                      onPressed: () => setState(
-                                        () => _confirmingReset = false,
-                                      ),
+                                      onPressed: () {
+                                        widget.game.playUiTap();
+                                        setState(() => _confirmingReset = false);
+                                      },
                                       child: Text(
                                         'CANCEL',
                                         style: GoogleFonts.orbitron(
@@ -289,10 +292,13 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                       _SettingSwitchRow(
                         icon: Icons.volume_up_rounded,
                         label: 'Sound Effects',
-                        subtitle: 'Audio feedback (coming soon)',
+                        subtitle: 'Synthesized retro arcade audio',
                         value: storage.sfxEnabled,
                         accent: GameConfig.neonCyan,
-                        onChanged: storage.setSfxEnabled,
+                        onChanged: (v) {
+                          storage.setSfxEnabled(v);
+                          if (v) widget.game.audio.playUiTap();
+                        },
                       ),
                       const SizedBox(height: 7),
                       _SettingSwitchRow(
@@ -301,7 +307,10 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                         subtitle: 'Impact camera punch',
                         value: storage.screenShakeEnabled,
                         accent: GameConfig.neonCyan,
-                        onChanged: storage.setScreenShakeEnabled,
+                        onChanged: (v) {
+                          widget.game.playUiTap();
+                          storage.setScreenShakeEnabled(v);
+                        },
                       ),
                       const SizedBox(height: 7),
                       _SettingSwitchRow(
@@ -310,7 +319,10 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                         subtitle: 'Subtle vibration on flip & fire',
                         value: storage.hapticsEnabled,
                         accent: GameConfig.neonMagenta,
-                        onChanged: storage.setHapticsEnabled,
+                        onChanged: (v) {
+                          storage.setHapticsEnabled(v);
+                          if (v) widget.game.playUiTap();
+                        },
                       ),
                       const SizedBox(height: 7),
                       _SettingSwitchRow(
@@ -319,7 +331,10 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                         subtitle: 'Joystick right • Buttons left',
                         value: storage.leftHandedMode,
                         accent: const Color(0xFFFFD54F),
-                        onChanged: storage.setLeftHandedMode,
+                        onChanged: (v) {
+                          widget.game.playUiTap();
+                          storage.setLeftHandedMode(v);
+                        },
                       ),
                     ],
                   ),
