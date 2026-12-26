@@ -21,10 +21,12 @@ class CoinBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      height: compact ? null : 36.0,
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 9 : 11,
-        vertical: compact ? 4 : 5,
+        horizontal: compact ? 9 : 12,
+        vertical: compact ? 4 : 0,
       ),
+      alignment: compact ? null : Alignment.center,
       decoration: BoxDecoration(
         color: GameConfig.backgroundColor.withValues(alpha: 0.90),
         borderRadius: BorderRadius.circular(18),

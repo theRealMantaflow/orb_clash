@@ -27,45 +27,59 @@ class MainMenuOverlay extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             child: Column(
               children: [
-                // Top bar: coins, best stats pill, Help (?), Settings (gear).
+                // Top bar: left stats pinned flush left, icon buttons flush right.
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    CoinBadge(coins: storage.coins),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: GameConfig.backgroundColor
-                              .withValues(alpha: 0.88),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: GameConfig.neonCyan.withValues(alpha: 0.45),
-                            width: 1.3,
-                          ),
-                        ),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(
-                              Icons.emoji_events_rounded,
-                              color: GameConfig.neonCyan,
-                              size: 14,
-                            ),
-                            const SizedBox(width: 5),
+                            CoinBadge(coins: storage.coins),
+                            const SizedBox(width: 8),
                             Flexible(
-                              child: Text(
-                                'BEST ${storage.highScore}  •  RANK $bestRankText',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.orbitron(
-                                  color: Colors.white.withValues(alpha: 0.92),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.8,
+                              child: Container(
+                                height: 36.0,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: GameConfig.backgroundColor
+                                      .withValues(alpha: 0.88),
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: GameConfig.neonCyan
+                                        .withValues(alpha: 0.45),
+                                    width: 1.3,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.emoji_events_rounded,
+                                      color: GameConfig.neonCyan,
+                                      size: 14,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'BEST ${storage.highScore}  •  RANK $bestRankText',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.orbitron(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.92),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.8,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -73,19 +87,24 @@ class MainMenuOverlay extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const Spacer(),
-                    _MenuIconButton(
-                      icon: Icons.help_outline_rounded,
-                      tooltip: 'How to Play',
-                      accent: GameConfig.neonCyan,
-                      onTap: game.openHelp,
-                    ),
-                    const SizedBox(width: 8),
-                    _MenuIconButton(
-                      icon: Icons.settings_rounded,
-                      tooltip: 'Settings',
-                      accent: Colors.white70,
-                      onTap: game.openSettings,
+                    const SizedBox(width: 12),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _MenuIconButton(
+                          icon: Icons.help_outline_rounded,
+                          tooltip: 'How to Play',
+                          accent: GameConfig.neonCyan,
+                          onTap: game.openHelp,
+                        ),
+                        const SizedBox(width: 8),
+                        _MenuIconButton(
+                          icon: Icons.settings_rounded,
+                          tooltip: 'Settings',
+                          accent: Colors.white70,
+                          onTap: game.openSettings,
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -213,8 +232,9 @@ class _MenuIconButton extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(12),
           child: Container(
-            width: 38,
-            height: 38,
+            width: 36.0,
+            height: 36.0,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: GameConfig.backgroundColor.withValues(alpha: 0.90),
               borderRadius: BorderRadius.circular(12),
@@ -223,7 +243,7 @@ class _MenuIconButton extends StatelessWidget {
                 width: 1.4,
               ),
             ),
-            child: Icon(icon, color: accent, size: 20),
+            child: Icon(icon, color: accent, size: 19),
           ),
         ),
       ),
