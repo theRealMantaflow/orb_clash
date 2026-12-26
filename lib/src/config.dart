@@ -150,7 +150,7 @@ abstract final class GameConfig {
   static const String helpOverlayId = 'help';
   static const String settingsOverlayId = 'settings';
   static const String shopOverlayId = 'shop';
-  static const String storeOverlayId = 'store';
+  static const String supportOverlayId = 'support';
 
   // Rewarded revive tuning (Milestone 5B)
   static const int reviveBrMaxRemaining = 5;

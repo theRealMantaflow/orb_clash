@@ -246,6 +246,28 @@ class StorageService extends ChangeNotifier {
     onSyncableChange?.call();
   }
 
+  /// Debug-only helper to toggle/clear local Supporter status before Play
+  /// Console products go live. Strict no-op in profile/release builds.
+  Future<void> debugSetSupporter({
+    required bool enabled,
+    String? tierId,
+  }) async {
+    if (!kDebugMode) return;
+    if (enabled) {
+      await markSupporter(tierId: tierId);
+      return;
+    }
+    if (!_isSupporter && _supporterTiers.isEmpty) return;
+    _isSupporter = false;
+    _supporterTiers.clear();
+    await Future.wait([
+      _prefs.setBool(_kSupporterUnlocked, false),
+      _prefs.setStringList(_kSupporterTiers, const <String>[]),
+    ]);
+    notifyListeners();
+    onSyncableChange?.call();
+  }
+
   // --- Settings Getters ---
   String get playerName => _playerName;
   bool get sfxEnabled => _sfxEnabled;

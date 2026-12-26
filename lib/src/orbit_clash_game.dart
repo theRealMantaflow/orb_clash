@@ -20,6 +20,7 @@ import 'services/audio_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/haptic_service.dart';
 import 'services/storage_service.dart';
+import 'services/support_service.dart';
 
 /// Top-level app/game state machine (matches AGENTS.md spec).
 enum GameState { menu, playing, paused, results }
@@ -134,6 +135,7 @@ class OrbitClashGame extends FlameGame {
     required this.haptics,
     this.cloudSync,
     this.adService,
+    this.supportService,
   }) : _activeMode = storage.selectedMode,
        activeModeNotifier = ValueNotifier<GameMode>(storage.selectedMode),
        super(
@@ -148,6 +150,7 @@ class OrbitClashGame extends FlameGame {
   final HapticService haptics;
   final CloudSyncService? cloudSync;
   final AdService? adService;
+  final SupportService? supportService;
   final math.Random _rng = math.Random();
 
   GameMode _activeMode;
@@ -823,7 +826,7 @@ class OrbitClashGame extends FlameGame {
     overlays.remove(GameConfig.helpOverlayId);
     overlays.remove(GameConfig.settingsOverlayId);
     overlays.remove(GameConfig.shopOverlayId);
-    overlays.remove(GameConfig.storeOverlayId);
+    overlays.remove(GameConfig.supportOverlayId);
 
     if (!overlays.isActive(GameConfig.controlsOverlayId)) {
       overlays.add(GameConfig.controlsOverlayId);
@@ -879,7 +882,7 @@ class OrbitClashGame extends FlameGame {
     overlays.remove(GameConfig.helpOverlayId);
     overlays.remove(GameConfig.settingsOverlayId);
     overlays.remove(GameConfig.shopOverlayId);
-    overlays.remove(GameConfig.storeOverlayId);
+    overlays.remove(GameConfig.supportOverlayId);
 
     _enterMenuScene();
     if (!overlays.isActive(GameConfig.mainMenuOverlayId)) {
@@ -925,16 +928,16 @@ class OrbitClashGame extends FlameGame {
     overlays.remove(GameConfig.shopOverlayId);
   }
 
-  void openStore() {
+  void openSupport() {
     playUiTap();
-    if (!overlays.isActive(GameConfig.storeOverlayId)) {
-      overlays.add(GameConfig.storeOverlayId);
+    if (!overlays.isActive(GameConfig.supportOverlayId)) {
+      overlays.add(GameConfig.supportOverlayId);
     }
   }
 
-  void closeStore() {
+  void closeSupport() {
     playUiTap();
-    overlays.remove(GameConfig.storeOverlayId);
+    overlays.remove(GameConfig.supportOverlayId);
   }
 
   @override

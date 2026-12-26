@@ -190,16 +190,45 @@ class MainMenuOverlay extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              '${coreSkinById(storage.equippedSkin).name.toUpperCase()}  •  ${storage.playerName.toUpperCase()}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.orbitron(
-                                color: Colors.white60,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.3,
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '${coreSkinById(storage.equippedSkin).name.toUpperCase()}  •  ${storage.playerName.toUpperCase()}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.orbitron(
+                                      color: Colors.white60,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.3,
+                                    ),
+                                  ),
+                                ),
+                                if (storage.isSupporter) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x28FF5E8E),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: const Color(0xCCFF5E8E),
+                                        width: 1.0,
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.favorite_rounded,
+                                      color: Color(0xFFFF5E8E),
+                                      size: 10,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             const SizedBox(height: 10),
                             _ModeSelectorBar(
@@ -230,7 +259,7 @@ class MainMenuOverlay extends StatelessWidget {
                   ),
                 ),
 
-                // Bottom action bar: UPGRADES, SKINS, STORE.
+                // Bottom action bar: UPGRADES, SKINS, SUPPORT.
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -249,10 +278,12 @@ class MainMenuOverlay extends StatelessWidget {
                     ),
                     const SizedBox(width: 12),
                     _BottomNavButton(
-                      icon: Icons.storefront_rounded,
-                      label: 'STORE',
-                      accent: const Color(0xFFFFD54F),
-                      onTap: game.openStore,
+                      icon: Icons.favorite_rounded,
+                      label: storage.isSupporter ? 'SUPPORTER ♥' : 'SUPPORT',
+                      accent: storage.isSupporter
+                          ? const Color(0xFFFFD54F)
+                          : const Color(0xFFFF5E8E),
+                      onTap: game.openSupport,
                     ),
                   ],
                 ),
