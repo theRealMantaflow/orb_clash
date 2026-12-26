@@ -41,6 +41,12 @@
 - **Single Source of Truth for Orbs:** `orbitingOrbs.length` must be the ONLY source of truth for an entity's orb count—never maintain a separate counter that can desync after shotgun firing, clashes, steals, or danger-zone drain.
 - **Safe Mutation:** Never add/remove entities from a list while iterating over that same list during `update()` collision checks; collect removals first or iterate over a snapshot copy.
 
+## App Flow, Menus & Persistence (Milestone 4+)
+- **Game States (`GameState`):** `menu`, `playing`, `paused`, `results`. App launches into `GameState.menu` over a live animated arena background (no active combat or `player` required until Play is tapped).
+- **Landscape-First UI:** Every menu, shop, settings, and help overlay MUST fit comfortably on compact landscape phones (e.g., 720×360dp) without vertical overflow; use horizontal layouts, compact modals, and scrollable panels where needed.
+- **No Blur in UI:** Never use `BackdropFilter` or heavy blur `BoxShadow` on menus/dialogs; use crisp dark translucent panels (`#0B0E1A` at ~90% opacity) with neon borders.
+- **Persistent Progression (`StorageService`):** Save coins, all-time high score, best rank, matches played, 3 upgrades (Starting Orbs, Ring Spin Speed, Magnet Pickup Radius — 5 levels each), 6 procedural core skins, and user settings (Player Name, SFX, Screen Shake, Haptics, Left-Handed Controls).
+
 ## Folder Architecture
 - `lib/main.dart` — App entry, landscape lock, `GameWidget` with Flutter HUD/menu overlays.
 - `lib/src/config.dart` — Constants, arena size (2400x2400), colors, speeds, tuning knobs.

@@ -109,156 +109,181 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerUp: _onGlobalPointerEnd,
-      onPointerCancel: _onGlobalPointerEnd,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-        // Left 65% floating joystick touch zone (isolated repaint boundary;
-        // dragging never rebuilds any widgets).
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FractionallySizedBox(
-            widthFactor: GameConfig.joystickZoneFraction,
-            heightFactor: 1.0,
-            child: Listener(
-              behavior: HitTestBehavior.translucent,
-              onPointerDown: _onJoystickDown,
-              onPointerMove: _onJoystickMove,
-              onPointerUp: _onJoystickEnd,
-              onPointerCancel: _onJoystickEnd,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _FloatingJoystickPainter(
-                    joystickState: _joystickState,
-                    polarityNotifier: widget.game.polarityNotifier,
-                  ),
-                  child: const SizedBox.expand(),
-                ),
-              ),
-            ),
-          ),
-        ),
+    return ListenableBuilder(
+      listenable: widget.game.storage,
+      builder: (context, _) {
+        final bool leftHanded = widget.game.storage.leftHandedMode;
 
-        // Subtle top-left HUD pill below MatchHud's timer/alive row.
-        IgnorePointer(
-          child: SafeArea(
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 16, top: 46),
-                child: RepaintBoundary(
-                  child: ValueListenableBuilder<Polarity>(
-                    valueListenable: widget.game.polarityNotifier,
-                    builder: (context, polarity, _) {
-                      return ValueListenableBuilder<int>(
-                        valueListenable: widget.game.orbCountNotifier,
-                        builder: (context, orbCount, _) {
-                          return ValueListenableBuilder<bool>(
-                            valueListenable: widget.game.hasCrownNotifier,
-                            builder: (context, hasCrown, _) {
-                              return ValueListenableBuilder<bool>(
-                                valueListenable: widget.game.shotgunHeldNotifier,
-                                builder: (context, shotgunHeld, _) {
-                                  return Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _PolarityPill(
-                                        polarity: polarity,
-                                        orbCount: orbCount,
-                                        hasCrown: hasCrown,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      AnimatedOpacity(
-                                        opacity: shotgunHeld ? 1.0 : 0.0,
-                                        duration: const Duration(milliseconds: 110),
-                                        child: _ShotgunActiveBadge(
-                                          color: polarity.color,
-                                          hasOrbs: orbCount > 0,
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              );
-                            },
-                          );
-                        },
-                      );
-                    },
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerUp: _onGlobalPointerEnd,
+          onPointerCancel: _onGlobalPointerEnd,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 65% floating joystick touch zone (left normally, right in left-handed mode).
+              Align(
+                alignment: leftHanded
+                    ? Alignment.centerRight
+                    : Alignment.centerLeft,
+                child: FractionallySizedBox(
+                  widthFactor: GameConfig.joystickZoneFraction,
+                  heightFactor: 1.0,
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: _onJoystickDown,
+                    onPointerMove: _onJoystickMove,
+                    onPointerUp: _onJoystickEnd,
+                    onPointerCancel: _onJoystickEnd,
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _FloatingJoystickPainter(
+                          joystickState: _joystickState,
+                          polarityNotifier: widget.game.polarityNotifier,
+                        ),
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ),
 
-        // Bottom-right thumb action buttons: FLIP & SHOTGUN.
-        SafeArea(
-          child: Align(
-            alignment: Alignment.bottomRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 26, bottom: 22),
-              child: RepaintBoundary(
-                child: ValueListenableBuilder<Polarity>(
-                  valueListenable: widget.game.polarityNotifier,
-                  builder: (context, polarity, _) {
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        // Button 1: FLIP (Tap)
-                        ValueListenableBuilder<double>(
-                          valueListenable:
-                              widget.game.flipCooldownProgressNotifier,
-                          builder: (context, cooldownProgress, _) {
-                            return ValueListenableBuilder<bool>(
-                              valueListenable: _flipPressedNotifier,
-                              builder: (context, flipPressed, _) {
-                                return Listener(
-                                  behavior: HitTestBehavior.opaque,
-                                  onPointerDown: _onFlipDown,
-                                  onPointerUp: _onFlipEnd,
-                                  onPointerCancel: _onFlipEnd,
-                                  child: _FlipButton(
-                                    currentPolarity: polarity,
-                                    cooldownProgress: cooldownProgress,
-                                    pressed: flipPressed,
-                                  ),
+              // Subtle top-left HUD pill below MatchHud's timer/alive/pause row.
+              IgnorePointer(
+                child: SafeArea(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 16, top: 46),
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<Polarity>(
+                          valueListenable: widget.game.polarityNotifier,
+                          builder: (context, polarity, _) {
+                            return ValueListenableBuilder<int>(
+                              valueListenable: widget.game.orbCountNotifier,
+                              builder: (context, orbCount, _) {
+                                return ValueListenableBuilder<bool>(
+                                  valueListenable: widget.game.hasCrownNotifier,
+                                  builder: (context, hasCrown, _) {
+                                    return ValueListenableBuilder<bool>(
+                                      valueListenable:
+                                          widget.game.shotgunHeldNotifier,
+                                      builder: (context, shotgunHeld, _) {
+                                        return Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _PolarityPill(
+                                              polarity: polarity,
+                                              orbCount: orbCount,
+                                              hasCrown: hasCrown,
+                                            ),
+                                            const SizedBox(width: 10),
+                                            AnimatedOpacity(
+                                              opacity: shotgunHeld ? 1.0 : 0.0,
+                                              duration: const Duration(
+                                                milliseconds: 110,
+                                              ),
+                                              child: _ShotgunActiveBadge(
+                                                color: polarity.color,
+                                                hasOrbs: orbCount > 0,
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    );
+                                  },
                                 );
                               },
                             );
                           },
                         ),
-                        const SizedBox(width: 18),
-                        // Button 2: SHOTGUN (Hold & Release)
-                        ValueListenableBuilder<bool>(
-                          valueListenable: widget.game.shotgunHeldNotifier,
-                          builder: (context, shotgunHeld, _) {
-                            return Listener(
-                              behavior: HitTestBehavior.opaque,
-                              onPointerDown: _onShotgunDown,
-                              onPointerUp: _onShotgunEnd,
-                              onPointerCancel: _onShotgunEnd,
-                              child: _ShotgunButton(
-                                polarity: polarity,
-                                active: shotgunHeld,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    );
-                  },
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+
+              // Thumb action buttons: bottom-right normally, bottom-left in left-handed mode.
+              SafeArea(
+                child: Align(
+                  alignment: leftHanded
+                      ? Alignment.bottomLeft
+                      : Alignment.bottomRight,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      left: leftHanded ? 26 : 0,
+                      right: leftHanded ? 0 : 26,
+                      bottom: 22,
+                    ),
+                    child: RepaintBoundary(
+                      child: ValueListenableBuilder<Polarity>(
+                        valueListenable: widget.game.polarityNotifier,
+                        builder: (context, polarity, _) {
+                          final flipWidget = ValueListenableBuilder<double>(
+                            valueListenable:
+                                widget.game.flipCooldownProgressNotifier,
+                            builder: (context, cooldownProgress, _) {
+                              return ValueListenableBuilder<bool>(
+                                valueListenable: _flipPressedNotifier,
+                                builder: (context, flipPressed, _) {
+                                  return Listener(
+                                    behavior: HitTestBehavior.opaque,
+                                    onPointerDown: _onFlipDown,
+                                    onPointerUp: _onFlipEnd,
+                                    onPointerCancel: _onFlipEnd,
+                                    child: _FlipButton(
+                                      currentPolarity: polarity,
+                                      cooldownProgress: cooldownProgress,
+                                      pressed: flipPressed,
+                                    ),
+                                  );
+                                },
+                              );
+                            },
+                          );
+
+                          final shotgunWidget = ValueListenableBuilder<bool>(
+                            valueListenable: widget.game.shotgunHeldNotifier,
+                            builder: (context, shotgunHeld, _) {
+                              return Listener(
+                                behavior: HitTestBehavior.opaque,
+                                onPointerDown: _onShotgunDown,
+                                onPointerUp: _onShotgunEnd,
+                                onPointerCancel: _onShotgunEnd,
+                                child: _ShotgunButton(
+                                  polarity: polarity,
+                                  active: shotgunHeld,
+                                ),
+                              );
+                            },
+                          );
+
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: leftHanded
+                                ? [
+                                    shotgunWidget,
+                                    const SizedBox(width: 18),
+                                    flipWidget,
+                                  ]
+                                : [
+                                    flipWidget,
+                                    const SizedBox(width: 18),
+                                    shotgunWidget,
+                                  ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ),
-      ],
-      ),
+        );
+      },
     );
   }
 }

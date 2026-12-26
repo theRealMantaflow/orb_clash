@@ -7,6 +7,7 @@ import 'package:flutter/painting.dart' as painting;
 
 import '../config.dart';
 import 'orbiting_orb.dart';
+import 'skin_renderer.dart';
 
 /// Callback fired when an entity releases its charged SHOTGUN ring.
 typedef ShotgunFireCallback = void Function(
@@ -34,6 +35,9 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     this.turnAcceleration = GameConfig.moveAcceleration,
     this.turnDeceleration = GameConfig.moveDeceleration,
     int initialOrbCount = GameConfig.playerStartingOrbs,
+    this.skinId = 'classic_neon',
+    this.spinSpeedMultiplier = 1.0,
+    this.magnetRadiusMultiplier = 1.0,
     this.immunityTimer = GameConfig.spawnImmunityDuration,
     this.onFireShotgun,
     this.onOrbCountChanged,
@@ -90,6 +94,9 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   final double baseSpeedMultiplier;
   final double turnAcceleration;
   final double turnDeceleration;
+  final String skinId;
+  final double spinSpeedMultiplier;
+  final double magnetRadiusMultiplier;
   final Vector2 spawnPosition;
   final ShotgunFireCallback? onFireShotgun;
   final void Function(int count)? onOrbCountChanged;
@@ -591,9 +598,10 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     _currentOrbitRadius += (targetOrbit - _currentOrbitRadius) * orbitT;
 
     // Spin the orbital ring and smoothly glide orbs into even spacing.
+    final double baseSpin = GameConfig.orbitAngularSpeed * spinSpeedMultiplier;
     final double spinSpeed = _isChargingShotgun
-        ? GameConfig.orbitAngularSpeed * GameConfig.shotgunOrbitSpeedMultiplier
-        : GameConfig.orbitAngularSpeed;
+        ? baseSpin * GameConfig.shotgunOrbitSpeedMultiplier
+        : baseSpin;
     _ringRotation = (_ringRotation + spinSpeed * dt) % (math.pi * 2.0);
 
     final int count = orbitingOrbs.length;
@@ -730,12 +738,33 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
       }
     }
 
-    // 5. Main spherical body using cached per-entity radial shader.
+    // 5. Back skin layer (e.g., Cosmic Planet rear ring) + main body.
+    SkinRenderer.renderBackLayer(
+      canvas,
+      skinId: skinId,
+      center: center,
+      radius: radius,
+      polarity: _polarity,
+      time: _pulseTime,
+    );
+
     _bodyPaint.shader = isCyan ? _cyanBodyShader : _magentaBodyShader;
     canvas.drawCircle(center, radius, _bodyPaint);
 
-    // Glossy highlight.
-    canvas.drawOval(_specularRect, _specularPaint);
+    // Generic glossy highlight (Cute Slime draws its own animated highlight).
+    if (skinId != 'cute_slime') {
+      canvas.drawOval(_specularRect, _specularPaint);
+    }
+
+    // Procedural skin details inside/over the body (zero blur, zero saveLayer).
+    SkinRenderer.renderBodyOverlay(
+      canvas,
+      skinId: skinId,
+      center: center,
+      radius: radius,
+      polarity: _polarity,
+      time: _pulseTime,
+    );
 
     // 6. Crisp glowing polarity rim (layered stroke, no blur).
     _rimGlowPaint.color = hasCrown
@@ -848,9 +877,14 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     final double px = -ly;
     final double py = lx;
 
+    final bool isSlime = skinId == 'cute_slime';
+    final double slimeBounce = isSlime
+        ? (1.0 + 0.08 * math.sin(_pulseTime * 7.5))
+        : 1.0;
+
     final double forwardOffset = radius * 0.30;
-    final double eyeSeparation = radius * 0.28;
-    final double eyeRadius = radius * 0.23;
+    final double eyeSeparation = radius * (isSlime ? 0.31 : 0.28);
+    final double eyeRadius = radius * (isSlime ? 0.265 : 0.23);
 
     final double blinkAmount = _blinkProgress <= 1.0
         ? _blinkProgress
@@ -858,13 +892,15 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     final double eyeScaleY = (1.0 - blinkAmount * 0.88).clamp(0.12, 1.0);
     final double chargeScaleY = _isChargingShotgun ? 0.80 : 1.0;
 
-    final double eyeH = eyeRadius * 2.0 * eyeScaleY * chargeScaleY;
-    final double eyeW = eyeRadius * 1.78;
-    final double pupilRadius = eyeRadius * (_isChargingShotgun ? 0.56 : 0.48);
+    final double eyeH =
+        eyeRadius * (isSlime ? 2.15 : 2.0) * eyeScaleY * chargeScaleY * slimeBounce;
+    final double eyeW = eyeRadius * (isSlime ? 1.88 : 1.78);
+    final double pupilRadius =
+        eyeRadius * (_isChargingShotgun ? 0.56 : (isSlime ? 0.54 : 0.48));
     final double pupilOffsetX = lx * eyeRadius * 0.28;
     final double pupilOffsetY = ly * eyeRadius * 0.22;
     final double glintOffset = pupilRadius * 0.32;
-    final double glintRadius = pupilRadius * 0.34;
+    final double glintRadius = pupilRadius * (isSlime ? 0.42 : 0.34);
 
     // Draw both eyes directly in local space without save/translate/restore.
     for (int s = -1; s <= 1; s += 2) {
@@ -889,6 +925,13 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
           glintRadius,
           _eyeGlintPaint,
         );
+        if (isSlime) {
+          canvas.drawCircle(
+            ui.Offset(pcx + glintOffset * 0.75, pcy + glintOffset * 0.75),
+            glintRadius * 0.52,
+            _eyeGlintPaint,
+          );
+        }
       }
     }
   }

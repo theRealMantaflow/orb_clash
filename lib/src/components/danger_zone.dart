@@ -12,6 +12,7 @@ import '../config.dart';
 class DangerZone extends Component {
   DangerZone() : super(priority: 20);
 
+  bool isActive = true;
   double _elapsed = 0.0;
   double _pulseTime = 0.0;
   double currentRadius = GameConfig.zoneStartRadius;
@@ -104,6 +105,7 @@ class DangerZone extends Component {
 
   @override
   void update(double dt) {
+    if (!isActive) return;
     _pulseTime += dt;
     _elapsed = math.min(GameConfig.matchDuration, _elapsed + dt);
     final double t = shrinkProgress;
@@ -114,6 +116,7 @@ class DangerZone extends Component {
 
   @override
   void render(ui.Canvas canvas) {
+    if (!isActive) return;
     // Re-build even-odd path with zero extra Paint allocations.
     _overlayPath.reset();
     _overlayPath.addRect(_outerBounds);

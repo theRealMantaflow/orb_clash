@@ -139,7 +139,98 @@ abstract final class GameConfig {
   static const double joystickMaxRadius = 60.0;
   static const double joystickKnobRadius = 24.0;
   static const double joystickDeadZone = 0.08;
+
+  // Overlay IDs
+  static const String mainMenuOverlayId = 'main_menu';
   static const String controlsOverlayId = 'controls';
   static const String matchHudOverlayId = 'match_hud';
+  static const String pauseOverlayId = 'pause';
   static const String matchEndOverlayId = 'match_end';
+  static const String helpOverlayId = 'help';
+  static const String settingsOverlayId = 'settings';
+  static const String shopOverlayId = 'shop';
+  static const String storeOverlayId = 'store';
+
+  // Economy & progression (Milestone 4A)
+  static const int coinsPerKo = 15;
+  static const int maxUpgradeLevel = 4;
+  static const int maxPlayerNameLength = 12;
+
+  static const List<int> upgradeCosts = [100, 250, 500, 900];
+  static const List<int> startingOrbsTiers = [5, 6, 7, 8, 9];
+  static const List<double> spinSpeedTiers = [1.00, 1.08, 1.16, 1.24, 1.32];
+  static const List<double> magnetRadiusTiers = [1.00, 1.12, 1.24, 1.36, 1.48];
+
+  static int placementCoinReward(int rank) {
+    if (rank == 1) return 100;
+    if (rank <= 3) return 60;
+    if (rank <= 5) return 35;
+    return 15;
+  }
+
+  // Ambient menu background
+  static const int menuAmbientOrbCount = 34;
+}
+
+/// Metadata for a procedural core skin rendered identically in-game and in UI.
+class CoreSkinDef {
+  const CoreSkinDef({
+    required this.id,
+    required this.name,
+    required this.price,
+    required this.tagline,
+  });
+
+  final String id;
+  final String name;
+  final int price;
+  final String tagline;
+}
+
+/// All 6 procedural core skins in display order.
+const List<CoreSkinDef> kCoreSkins = [
+  CoreSkinDef(
+    id: 'classic_neon',
+    name: 'Classic Neon',
+    price: 0,
+    tagline: 'Clean core & ring',
+  ),
+  CoreSkinDef(
+    id: 'cute_slime',
+    name: 'Cute Slime',
+    price: 150,
+    tagline: 'Glossy & bouncy eyes',
+  ),
+  CoreSkinDef(
+    id: 'cosmic_planet',
+    name: 'Cosmic Planet',
+    price: 300,
+    tagline: 'Tilted orbital belt',
+  ),
+  CoreSkinDef(
+    id: 'cyber_hex',
+    name: 'Cyber Hex',
+    price: 450,
+    tagline: 'Circuit hexagon core',
+  ),
+  CoreSkinDef(
+    id: 'ninja_star',
+    name: 'Ninja Star',
+    price: 600,
+    tagline: 'Spinning shuriken',
+  ),
+  CoreSkinDef(
+    id: 'lava_core',
+    name: 'Lava Core',
+    price: 800,
+    tagline: 'Cracked obsidian rim',
+  ),
+];
+
+/// Returns the [CoreSkinDef] matching [skinId], falling back to Classic Neon.
+CoreSkinDef coreSkinById(String skinId) {
+  for (final skin in kCoreSkins) {
+    if (skin.id == skinId) return skin;
+  }
+  return kCoreSkins.first;
 }

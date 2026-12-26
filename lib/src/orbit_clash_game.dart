@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
+// import 'dart:ui';
 
 import 'package:flame/components.dart';
 import 'package:flame/game.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'components/arena_background.dart';
 import 'components/bot_controller.dart';
@@ -13,8 +15,12 @@ import 'components/orb_entity.dart';
 import 'components/particle_effects.dart';
 import 'components/shotgun_projectile.dart';
 import 'config.dart';
+import 'services/storage_service.dart';
 
-/// Current high-level phase of a 90-second match.
+/// Top-level app/game state machine (matches AGENTS.md spec).
+enum GameState { menu, playing, paused, results }
+
+/// Internal sub-phase used during active match ending delay.
 enum MatchPhase { playing, ending, finished }
 
 /// Snapshot of a single row in the Top-5 live leaderboard.
@@ -63,8 +69,13 @@ class MatchResult {
     required this.peakScore,
     required this.highScore,
     required this.isNewHighScore,
+    required this.bestRank,
+    required this.isNewBestRank,
     required this.knockouts,
     required this.timeSurvived,
+    required this.placementCoins,
+    required this.koCoins,
+    required this.totalCoinsEarned,
   });
 
   final bool isVictory;
@@ -74,19 +85,26 @@ class MatchResult {
   final int peakScore;
   final int highScore;
   final bool isNewHighScore;
+  final int bestRank;
+  final bool isNewBestRank;
   final int knockouts;
   final double timeSurvived;
+  final int placementCoins;
+  final int koCoins;
+  final int totalCoinsEarned;
 }
 
-/// Main Flame game coordinating the 16-player (1 player + 15 bots) arena,
-/// shrinking danger zone, 90-second match loop, leaderboard, and HUD overlays.
+/// Main Flame game coordinating the menu backdrop, 16-player (1 player + 15
+/// bots) arena, shrinking danger zone, 90-second match loop, leaderboard,
+/// persistence, and HUD overlays.
 class OrbitClashGame extends FlameGame {
-  OrbitClashGame()
+  OrbitClashGame({required this.storage})
     : super(
         world: World(),
         camera: CameraComponent(),
       );
 
+  final StorageService storage;
   final math.Random _rng = math.Random();
 
   DangerZone? _dangerZone;
@@ -99,15 +117,15 @@ class OrbitClashGame extends FlameGame {
   final List<LooseOrb> _looseOrbs = [];
   final List<ShotgunProjectile> _projectiles = [];
 
-  MatchPhase _phase = MatchPhase.playing;
+  GameState _gameState = GameState.menu;
+  GameState get gameState => _gameState;
+
+  MatchPhase _phase = MatchPhase.finished;
   double _matchTimeRemaining = GameConfig.matchDuration;
   double _matchEndDelayTimer = 0.0;
   MatchResult? _pendingResult;
 
-  /// All-time best peak score across matches (ready for StorageService in Milestone 4).
-  int _highScore = 0;
-  int get highScore => _highScore;
-
+  double _menuTime = 0.0;
   double _replenishTimer = 0.0;
   double _leaderboardTimer = 0.0;
   double _killFeedTimer = 0.0;
@@ -115,7 +133,14 @@ class OrbitClashGame extends FlameGame {
   int _lastReportedSeconds = GameConfig.matchDuration.ceil();
   double _lastReportedCooldown = 0.0;
 
-  // Reactive HUD state notifiers.
+  // All-time high score sourced directly from persistent storage.
+  int get highScore => storage.highScore;
+
+  // Reactive state notifiers.
+  final ValueNotifier<GameState> gameStateNotifier = ValueNotifier<GameState>(
+    GameState.menu,
+  );
+  final ValueNotifier<int> shopTabNotifier = ValueNotifier<int>(0);
   final ValueNotifier<Polarity> polarityNotifier = ValueNotifier<Polarity>(
     Polarity.cyan,
   );
@@ -146,19 +171,81 @@ class OrbitClashGame extends FlameGame {
     await super.onLoad();
 
     final bg = ArenaBackground();
-    final zone = DangerZone();
+    final zone = DangerZone()..isActive = false;
     _dangerZone = zone;
     await world.add(bg);
     await world.add(zone);
 
-    _setupMatchEntities();
-
-    final currentPlayer = _player;
     camera.viewfinder.anchor = Anchor.center;
     _updateCameraZoom(size);
-    if (currentPlayer != null) {
-      camera.follow(currentPlayer, snap: true);
+    _enterMenuScene();
+  }
+
+  void _clearWorldObjects() {
+    for (final e in _entities) {
+      e.removeFromParent();
     }
+    for (final orb in _looseOrbs) {
+      orb.removeFromParent();
+    }
+    for (final proj in _projectiles) {
+      proj.removeFromParent();
+    }
+    _entities.clear();
+    _botControllers.clear();
+    _looseOrbs.clear();
+    _projectiles.clear();
+
+    final toRemove = world.children
+        .where((c) => c is RippleEffect || c is SparkBurst)
+        .toList();
+    for (final c in toRemove) {
+      c.removeFromParent();
+    }
+  }
+
+  void _enterMenuScene() {
+    _clearWorldObjects();
+    _player = null;
+    _phase = MatchPhase.finished;
+    _gameState = GameState.menu;
+    gameStateNotifier.value = GameState.menu;
+    _dangerZone?.isActive = false;
+    _dangerZone?.reset();
+    _pendingResult = null;
+    killFeedNotifier.value = null;
+    matchResultNotifier.value = null;
+    shotgunHeldNotifier.value = false;
+
+    camera.stop();
+    camera.viewfinder.position = Vector2(
+      GameConfig.arenaCenterX,
+      GameConfig.arenaCenterY,
+    );
+
+    // Spawn ambient drifting loose orbs around the central arena vista.
+    for (int i = 0; i < GameConfig.menuAmbientOrbCount; i++) {
+      final double angle = _rng.nextDouble() * math.pi * 2.0;
+      final double dist = 70.0 + _rng.nextDouble() * 580.0;
+      final double driftAngle = _rng.nextDouble() * math.pi * 2.0;
+      final double driftSpeed = 16.0 + _rng.nextDouble() * 26.0;
+      final orb = LooseOrb(
+        startPosition: Vector2(
+          GameConfig.arenaCenterX + math.cos(angle) * dist,
+          GameConfig.arenaCenterY + math.sin(angle) * dist,
+        ),
+        polarity: i.isEven ? Polarity.cyan : Polarity.magenta,
+        vx: math.cos(driftAngle) * driftSpeed,
+        vy: math.sin(driftAngle) * driftSpeed,
+        phase: _rng.nextDouble() * math.pi * 2.0,
+      );
+      _looseOrbs.add(orb);
+      world.add(orb);
+    }
+  }
+
+  String _randomBotSkin() {
+    return kCoreSkins[_rng.nextInt(kCoreSkins.length)].id;
   }
 
   void _setupMatchEntities() {
@@ -179,18 +266,23 @@ class OrbitClashGame extends FlameGame {
     final bossNames = List<String>.from(kBossNames)..shuffle(_rng);
     int nameIdx = 0;
 
-    // 1. Player spawns safely on a mid-ring inside the arena.
+    // 1. Player spawns safely on a mid-ring inside the arena with persisted
+    //    name, upgrade bonuses, and equipped procedural skin.
     final double playerAngle = _rng.nextDouble() * math.pi * 2.0;
     const double playerRingR = 660.0;
+    final int startingOrbs = storage.startingOrbs;
     late final OrbEntity newPlayer;
     newPlayer = OrbEntity(
-      name: 'You',
+      name: storage.playerName,
       startPosition: Vector2(
         GameConfig.arenaCenterX + math.cos(playerAngle) * playerRingR,
         GameConfig.arenaCenterY + math.sin(playerAngle) * playerRingR,
       ),
       initialPolarity: Polarity.cyan,
-      initialOrbCount: GameConfig.playerStartingOrbs,
+      initialOrbCount: startingOrbs,
+      skinId: storage.equippedSkin,
+      spinSpeedMultiplier: storage.spinSpeedMultiplier,
+      magnetRadiusMultiplier: storage.magnetRadiusMultiplier,
       immunityTimer: GameConfig.spawnImmunityDuration,
       onFireShotgun: _handleShotgunFire,
       onOrbCountChanged: (count) {
@@ -219,6 +311,7 @@ class OrbitClashGame extends FlameGame {
         isBot: true,
         isBoss: true,
         hasCrown: true,
+        skinId: _randomBotSkin(),
         baseSpeedMultiplier: GameConfig.bossSpeedMultiplier,
         turnAcceleration: GameConfig.bossTurnAcceleration,
         turnDeceleration: GameConfig.bossTurnDeceleration,
@@ -262,6 +355,7 @@ class OrbitClashGame extends FlameGame {
         startPosition: Vector2(x, y),
         initialPolarity: _rng.nextBool() ? Polarity.cyan : Polarity.magenta,
         isBot: true,
+        skinId: _randomBotSkin(),
         initialOrbCount: GameConfig.playerStartingOrbs,
         immunityTimer: GameConfig.spawnImmunityDuration,
         onFireShotgun: _handleShotgunFire,
@@ -295,38 +389,30 @@ class OrbitClashGame extends FlameGame {
     _refreshLeaderboard();
   }
 
-  /// Fully resets the arena and starts a fresh 90-second match.
-  void restartMatch() {
-    for (final e in _entities) {
-      e.removeFromParent();
-    }
-    for (final orb in _looseOrbs) {
-      orb.removeFromParent();
-    }
-    for (final proj in _projectiles) {
-      proj.removeFromParent();
-    }
-    _entities.clear();
-    _botControllers.clear();
-    _looseOrbs.clear();
-    _projectiles.clear();
+  /// Starts a fresh match from the menu, pause modal, or results screen.
+  void startMatch() {
+    resumeEngine();
+    _clearWorldObjects();
 
-    // Clear leftover ripple/spark components.
-    final toRemove = world.children
-        .where((c) => c is RippleEffect || c is SparkBurst)
-        .toList();
-    for (final c in toRemove) {
-      c.removeFromParent();
-    }
-
+    _dangerZone?.isActive = true;
     _setupMatchEntities();
+    _gameState = GameState.playing;
+    gameStateNotifier.value = GameState.playing;
+
     final currentPlayer = _player;
     camera.viewfinder.anchor = Anchor.center;
     if (currentPlayer != null) {
       camera.follow(currentPlayer, snap: true);
     }
 
+    overlays.remove(GameConfig.mainMenuOverlayId);
+    overlays.remove(GameConfig.pauseOverlayId);
     overlays.remove(GameConfig.matchEndOverlayId);
+    overlays.remove(GameConfig.helpOverlayId);
+    overlays.remove(GameConfig.settingsOverlayId);
+    overlays.remove(GameConfig.shopOverlayId);
+    overlays.remove(GameConfig.storeOverlayId);
+
     if (!overlays.isActive(GameConfig.controlsOverlayId)) {
       overlays.add(GameConfig.controlsOverlayId);
     }
@@ -334,6 +420,89 @@ class OrbitClashGame extends FlameGame {
       overlays.add(GameConfig.matchHudOverlayId);
     }
   }
+
+  /// Fully resets the arena and starts a fresh 90-second match.
+  void restartMatch() => startMatch();
+
+  /// Pauses the active match and opens the Pause modal.
+  void pauseMatch() {
+    if (_gameState != GameState.playing || _phase != MatchPhase.playing) return;
+    _player?.setMoveInput(0, 0);
+    _player?.cancelShotgunCharge();
+    shotgunHeldNotifier.value = false;
+
+    _gameState = GameState.paused;
+    gameStateNotifier.value = GameState.paused;
+    pauseEngine();
+
+    if (!overlays.isActive(GameConfig.pauseOverlayId)) {
+      overlays.add(GameConfig.pauseOverlayId);
+    }
+  }
+
+  /// Resumes a paused match.
+  void resumeMatch() {
+    if (_gameState != GameState.paused) return;
+    overlays.remove(GameConfig.helpOverlayId);
+    overlays.remove(GameConfig.settingsOverlayId);
+    overlays.remove(GameConfig.pauseOverlayId);
+
+    _gameState = GameState.playing;
+    gameStateNotifier.value = GameState.playing;
+    resumeEngine();
+  }
+
+  /// Abandons the current match/results screen and returns to the animated menu.
+  void returnToMenu() {
+    resumeEngine();
+    overlays.remove(GameConfig.controlsOverlayId);
+    overlays.remove(GameConfig.matchHudOverlayId);
+    overlays.remove(GameConfig.pauseOverlayId);
+    overlays.remove(GameConfig.matchEndOverlayId);
+    overlays.remove(GameConfig.helpOverlayId);
+    overlays.remove(GameConfig.settingsOverlayId);
+    overlays.remove(GameConfig.shopOverlayId);
+    overlays.remove(GameConfig.storeOverlayId);
+
+    _enterMenuScene();
+    if (!overlays.isActive(GameConfig.mainMenuOverlayId)) {
+      overlays.add(GameConfig.mainMenuOverlayId);
+    }
+  }
+
+  // Modal helpers (work identically from Main Menu and Pause Menu).
+  void openHelp() {
+    if (!overlays.isActive(GameConfig.helpOverlayId)) {
+      overlays.add(GameConfig.helpOverlayId);
+    }
+  }
+
+  void closeHelp() => overlays.remove(GameConfig.helpOverlayId);
+
+  void openSettings() {
+    if (!overlays.isActive(GameConfig.settingsOverlayId)) {
+      overlays.add(GameConfig.settingsOverlayId);
+    }
+  }
+
+  void closeSettings() => overlays.remove(GameConfig.settingsOverlayId);
+
+  void openShop({int initialTab = 0}) {
+    shopTabNotifier.value = initialTab;
+    if (!overlays.isActive(GameConfig.shopOverlayId)) {
+      overlays.add(GameConfig.shopOverlayId);
+    }
+  }
+
+  void closeShop() => overlays.remove(GameConfig.shopOverlayId);
+
+  void openStore() {
+    if (!overlays.isActive(GameConfig.storeOverlayId)) {
+      overlays.add(GameConfig.storeOverlayId);
+    }
+  }
+
+  void closeStore() => overlays.remove(GameConfig.storeOverlayId);
 
   @override
   void onGameResize(Vector2 size) {
@@ -355,8 +524,16 @@ class OrbitClashGame extends FlameGame {
 
   @override
   void update(double dt) {
-    // Pause danger zone shrinking once match is finished.
     super.update(dt);
+
+    if (_gameState == GameState.menu) {
+      _updateMenuBackdrop(dt);
+      return;
+    }
+
+    if (_gameState == GameState.paused) {
+      return;
+    }
 
     if (_killFeedTimer > 0) {
       _killFeedTimer -= dt;
@@ -365,7 +542,7 @@ class OrbitClashGame extends FlameGame {
       }
     }
 
-    if (_phase == MatchPhase.finished) {
+    if (_phase == MatchPhase.finished || _gameState == GameState.results) {
       return;
     }
 
@@ -373,6 +550,8 @@ class OrbitClashGame extends FlameGame {
       _matchEndDelayTimer -= dt;
       if (_matchEndDelayTimer <= 0) {
         _phase = MatchPhase.finished;
+        _gameState = GameState.results;
+        gameStateNotifier.value = GameState.results;
         matchResultNotifier.value = _pendingResult;
         overlays.remove(GameConfig.controlsOverlayId);
         overlays.add(GameConfig.matchEndOverlayId);
@@ -380,8 +559,9 @@ class OrbitClashGame extends FlameGame {
       return;
     }
 
+    final currentPlayer = _player;
     final zone = _dangerZone;
-    if (_player == null || zone == null) {
+    if (currentPlayer == null || zone == null) {
       return;
     }
 
@@ -431,17 +611,48 @@ class OrbitClashGame extends FlameGame {
       _refreshLeaderboard();
     }
 
-    final currentPlayer = _player;
-    if (currentPlayer != null) {
-      final double progress =
-          (currentPlayer.flipCooldownRemaining / GameConfig.flipCooldown).clamp(
-            0.0,
-            1.0,
-          );
-      if ((progress - _lastReportedCooldown).abs() > 0.05 ||
-          (progress == 0.0 && _lastReportedCooldown != 0.0)) {
-        _lastReportedCooldown = progress;
-        flipCooldownProgressNotifier.value = progress;
+    final double progress = currentPlayer.flipCooldownRemaining / GameConfig.flipCooldown;
+    final double clampedProgress = progress.clamp(0.0, 1.0);
+    if ((clampedProgress - _lastReportedCooldown).abs() > 0.05 ||
+        (clampedProgress == 0.0 && _lastReportedCooldown != 0.0)) {
+      _lastReportedCooldown = clampedProgress;
+      flipCooldownProgressNotifier.value = clampedProgress;
+    }
+  }
+
+  void _updateMenuBackdrop(double dt) {
+    _menuTime += dt;
+    // Gentle scrolling pan across the dark hex-grid arena.
+    camera.viewfinder.position.setValues(
+      GameConfig.arenaCenterX + math.sin(_menuTime * 0.16) * 260.0,
+      GameConfig.arenaCenterY + math.cos(_menuTime * 0.12) * 180.0,
+    );
+
+    // Keep ambient loose orbs softly drifting without friction decay.
+    const double minX = GameConfig.arenaCenterX - 760.0;
+    const double maxX = GameConfig.arenaCenterX + 760.0;
+    const double minY = GameConfig.arenaCenterY - 560.0;
+    const double maxY = GameConfig.arenaCenterY + 560.0;
+
+    for (final orb in _looseOrbs) {
+      final double speedSq = orb.velocity.length2;
+      if (speedSq < 250.0) {
+        final double a = orb.phase * 0.9;
+        orb.velocity.setValues(math.cos(a) * 22.0, math.sin(a) * 22.0);
+      }
+      if (orb.position.x < minX) {
+        orb.position.x = minX;
+        orb.velocity.x = orb.velocity.x.abs();
+      } else if (orb.position.x > maxX) {
+        orb.position.x = maxX;
+        orb.velocity.x = -orb.velocity.x.abs();
+      }
+      if (orb.position.y < minY) {
+        orb.position.y = minY;
+        orb.velocity.y = orb.velocity.y.abs();
+      } else if (orb.position.y > maxY) {
+        orb.position.y = maxY;
+        orb.velocity.y = -orb.velocity.y.abs();
       }
     }
   }
@@ -536,20 +747,41 @@ class OrbitClashGame extends FlameGame {
     required bool timerExpired,
   }) {
     player.syncPeakScore();
-    final bool isNewBest = player.peakScore > _highScore;
-    if (isNewBest) {
-      _highScore = player.peakScore;
-    }
+    final int prevHighScore = storage.highScore;
+    final int prevBestRank = storage.bestRank;
+    final bool isNewBest = player.peakScore > prevHighScore;
+    final int updatedHighScore = isNewBest ? player.peakScore : prevHighScore;
+    final bool isNewBestRank =
+        finalRank > 0 && (prevBestRank == 0 || finalRank < prevBestRank);
+    final int updatedBestRank = isNewBestRank ? finalRank : prevBestRank;
+
+    final int placementCoins = GameConfig.placementCoinReward(finalRank);
+    final int koCoins = player.knockouts * GameConfig.coinsPerKo;
+    final int totalCoinsEarned = placementCoins + koCoins;
+
+    unawaited(
+      storage.recordMatchResult(
+        peakScore: player.peakScore,
+        finalRank: finalRank,
+        coinsEarned: totalCoinsEarned,
+      ),
+    );
+
     return MatchResult(
       isVictory: isVictory,
       wonByLastStanding: wonByLastStanding,
       timerExpired: timerExpired,
       finalRank: finalRank,
       peakScore: player.peakScore,
-      highScore: _highScore,
+      highScore: updatedHighScore,
       isNewHighScore: isNewBest,
+      bestRank: updatedBestRank,
+      isNewBestRank: isNewBestRank,
       knockouts: player.knockouts,
       timeSurvived: player.survivalTime,
+      placementCoins: placementCoins,
+      koCoins: koCoins,
+      totalCoinsEarned: totalCoinsEarned,
     );
   }
 
@@ -740,13 +972,13 @@ class OrbitClashGame extends FlameGame {
   }
 
   void _resolveLooseOrbInteractions(double dt) {
-    const double magnetRadSq =
-        GameConfig.orbMagnetRadius * GameConfig.orbMagnetRadius;
-
     for (final entity in _entities) {
       if (!entity.isAlive) continue;
       final double ex = entity.position.x;
       final double ey = entity.position.y;
+      final double magnetRadius =
+          GameConfig.orbMagnetRadius * entity.magnetRadiusMultiplier;
+      final double magnetRadSq = magnetRadius * magnetRadius;
       final double collectRad = entity.radius + GameConfig.looseOrbRadius + 6.0;
       final double collectRadSq = collectRad * collectRad;
       final double nudgeRad = entity.radius + GameConfig.looseOrbRadius + 18.0;
@@ -781,8 +1013,7 @@ class OrbitClashGame extends FlameGame {
             }
           } else if (distSq <= magnetRadSq && distSq > 1.0) {
             final double dist = math.sqrt(distSq);
-            final double pullFactor =
-                1.0 - (dist / GameConfig.orbMagnetRadius);
+            final double pullFactor = 1.0 - (dist / magnetRadius);
             final double pullSpeed =
                 GameConfig.orbMagnetSpeed * (0.35 + pullFactor * 0.95);
             final double move = math.min(pullSpeed * dt, dist);
@@ -1314,7 +1545,10 @@ class OrbitClashGame extends FlameGame {
   /// Receives normalized virtual joystick movement vector from the HUD overlay.
   void setMoveInput(double x, double y) {
     final currentPlayer = _player;
-    if (!isLoaded || _phase != MatchPhase.playing || currentPlayer == null) {
+    if (!isLoaded ||
+        _gameState != GameState.playing ||
+        _phase != MatchPhase.playing ||
+        currentPlayer == null) {
       return;
     }
     currentPlayer.setMoveInput(x, y);
@@ -1323,23 +1557,36 @@ class OrbitClashGame extends FlameGame {
   /// Flips the player polarity if the cooldown has elapsed.
   void tryFlipPolarity() {
     final currentPlayer = _player;
-    if (!isLoaded || _phase != MatchPhase.playing || currentPlayer == null) {
+    if (!isLoaded ||
+        _gameState != GameState.playing ||
+        _phase != MatchPhase.playing ||
+        currentPlayer == null) {
       return;
     }
     if (currentPlayer.tryFlipPolarity()) {
       polarityNotifier.value = currentPlayer.polarity;
       flipCooldownProgressNotifier.value = 1.0;
       _lastReportedCooldown = 1.0;
+      if (storage.hapticsEnabled) {
+        HapticFeedback.lightImpact();
+      }
     }
   }
 
   /// Updates the SHOTGUN hold/release state from the HUD button.
   void setShotgunHeld(bool held) {
     final currentPlayer = _player;
-    if (!isLoaded || _phase != MatchPhase.playing || currentPlayer == null) {
+    if (!isLoaded ||
+        _gameState != GameState.playing ||
+        _phase != MatchPhase.playing ||
+        currentPlayer == null) {
       return;
     }
+    final bool wasCharging = currentPlayer.isChargingShotgun;
     currentPlayer.setShotgunCharging(held);
+    if (wasCharging && !held && storage.hapticsEnabled) {
+      HapticFeedback.mediumImpact();
+    }
     if (shotgunHeldNotifier.value != held) {
       shotgunHeldNotifier.value = held;
     }
@@ -1347,6 +1594,8 @@ class OrbitClashGame extends FlameGame {
 
   @override
   void onRemove() {
+    gameStateNotifier.dispose();
+    shopTabNotifier.dispose();
     polarityNotifier.dispose();
     shotgunHeldNotifier.dispose();
     orbCountNotifier.dispose();
