@@ -2,6 +2,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
+import '../game_mode.dart';
 import '../orbit_clash_game.dart';
 import 'skin_preview.dart';
 
@@ -12,6 +13,25 @@ class MainMenuOverlay extends StatelessWidget {
 
   final OrbitClashGame game;
 
+  String _formatDuration(double seconds) {
+    final int total = seconds.round().clamp(0, 5999);
+    final int mins = total ~/ 60;
+    final int secs = total % 60;
+    return '$mins:${secs.toString().padLeft(2, '0')}';
+  }
+
+  String _bestStatsText(GameMode mode) {
+    final storage = game.storage;
+    return switch (mode) {
+      GameMode.battleRoyale =>
+        'BEST ${storage.highScore}  •  RANK ${storage.bestRank > 0 ? '#${storage.bestRank}' : '--'}',
+      GameMode.survival =>
+        'BEST ${storage.survivalHighScore}  •  ${_formatDuration(storage.survivalBestTime)}',
+      GameMode.team5v5 =>
+        'WINS ${storage.team5v5Wins}  •  BEST ${storage.team5v5HighScore}',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final storage = game.storage;
@@ -19,8 +39,8 @@ class MainMenuOverlay extends StatelessWidget {
     return ListenableBuilder(
       listenable: storage,
       builder: (context, _) {
-        final String bestRankText =
-            storage.bestRank > 0 ? '#${storage.bestRank}' : '--';
+        final GameMode mode = storage.selectedMode;
+        final Color modeAccent = mode.accentColor;
 
         return SafeArea(
           child: Padding(
@@ -51,23 +71,22 @@ class MainMenuOverlay extends StatelessWidget {
                                       .withValues(alpha: 0.88),
                                   borderRadius: BorderRadius.circular(18),
                                   border: Border.all(
-                                    color: GameConfig.neonCyan
-                                        .withValues(alpha: 0.45),
+                                    color: modeAccent.withValues(alpha: 0.55),
                                     width: 1.3,
                                   ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.emoji_events_rounded,
-                                      color: GameConfig.neonCyan,
+                                      color: modeAccent,
                                       size: 14,
                                     ),
                                     const SizedBox(width: 6),
                                     Flexible(
                                       child: Text(
-                                        'BEST ${storage.highScore}  •  RANK $bestRankText',
+                                        _bestStatsText(mode),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: GoogleFonts.orbitron(
@@ -109,7 +128,7 @@ class MainMenuOverlay extends StatelessWidget {
                   ],
                 ),
 
-                // Center hero area: title + animated equipped skin + PLAY.
+                // Center hero area: animated equipped skin + title + mode selector + PLAY.
                 Expanded(
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -118,14 +137,16 @@ class MainMenuOverlay extends StatelessWidget {
                       // Equipped skin live preview
                       SkinPreview(
                         skinId: storage.equippedSkin,
-                        size: 142,
+                        size: 138,
                         orbCount: storage.startingOrbs.clamp(5, 9),
-                        polarity: Polarity.cyan,
+                        polarity: mode == GameMode.survival
+                            ? Polarity.magenta
+                            : Polarity.cyan,
                         showRing: true,
                         animate: true,
                       ),
                       const SizedBox(width: 24),
-                      // Title + player tag + PLAY button
+                      // Title + mode selector + PLAY button
                       Flexible(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -146,27 +167,47 @@ class MainMenuOverlay extends StatelessWidget {
                                 maxLines: 1,
                                 style: GoogleFonts.orbitron(
                                   color: Colors.white,
-                                  fontSize: 32,
+                                  fontSize: 30,
                                   fontWeight: FontWeight.w900,
-                                  letterSpacing: 2.6,
+                                  letterSpacing: 2.4,
                                   height: 1.05,
                                 ),
                               ),
                             ),
-                            const SizedBox(height: 5),
+                            const SizedBox(height: 4),
                             Text(
                               '${coreSkinById(storage.equippedSkin).name.toUpperCase()}  •  ${storage.playerName.toUpperCase()}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.orbitron(
                                 color: Colors.white60,
-                                fontSize: 10,
+                                fontSize: 9.5,
                                 fontWeight: FontWeight.w700,
-                                letterSpacing: 1.4,
+                                letterSpacing: 1.3,
                               ),
                             ),
-                            const SizedBox(height: 16),
-                            _PlayButton(onPressed: game.startMatch),
+                            const SizedBox(height: 10),
+                            _ModeSelectorBar(
+                              selectedMode: mode,
+                              onSelect: game.selectMode,
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              mode.tagline,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.orbitron(
+                                color: modeAccent.withValues(alpha: 0.92),
+                                fontSize: 9.0,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            const SizedBox(height: 11),
+                            _PlayButton(
+                              mode: mode,
+                              onPressed: game.startMatch,
+                            ),
                           ],
                         ),
                       ),
@@ -205,6 +246,101 @@ class MainMenuOverlay extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _ModeSelectorBar extends StatelessWidget {
+  const _ModeSelectorBar({
+    required this.selectedMode,
+    required this.onSelect,
+  });
+
+  final GameMode selectedMode;
+  final ValueChanged<GameMode> onSelect;
+
+  static const _segments = [
+    (GameMode.battleRoyale, 'ROYALE'),
+    (GameMode.survival, 'SURVIVAL'),
+    (GameMode.team5v5, '5v5'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 286),
+      height: 34,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: GameConfig.backgroundColor.withValues(alpha: 0.90),
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.22),
+          width: 1.2,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final seg in _segments)
+            Expanded(
+              child: _ModeSegment(
+                label: seg.$2,
+                accent: seg.$1.accentColor,
+                selected: selectedMode == seg.$1,
+                onTap: () => onSelect(seg.$1),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeSegment extends StatelessWidget {
+  const _ModeSegment({
+    required this.label,
+    required this.accent,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color accent;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: 0.24)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: selected
+                ? Border.all(color: accent, width: 1.3)
+                : null,
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.orbitron(
+              color: selected ? Colors.white : Colors.white60,
+              fontSize: 9.2,
+              fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -252,25 +388,36 @@ class _MenuIconButton extends StatelessWidget {
 }
 
 class _PlayButton extends StatelessWidget {
-  const _PlayButton({required this.onPressed});
+  const _PlayButton({
+    required this.mode,
+    required this.onPressed,
+  });
 
+  final GameMode mode;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
+    final List<Color> gradientColors = switch (mode) {
+      GameMode.battleRoyale => const [GameConfig.neonCyan, Color(0xFF00B8D4)],
+      GameMode.survival => const [GameConfig.neonMagenta, Color(0xFFC50084)],
+      GameMode.team5v5 => const [Color(0xFFFFD54F), Color(0xFFFFB300)],
+    };
+    final Color fgColor = mode == GameMode.survival
+        ? Colors.white
+        : GameConfig.voidColor;
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          width: 210,
-          height: 50,
+          width: 224,
+          height: 46,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            gradient: const LinearGradient(
-              colors: [GameConfig.neonCyan, Color(0xFF00B8D4)],
-            ),
+            gradient: LinearGradient(colors: gradientColors),
             border: Border.all(
               color: Colors.white.withValues(alpha: 0.85),
               width: 1.8,
@@ -280,17 +427,17 @@ class _PlayButton extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
+              Icon(
                 Icons.play_arrow_rounded,
-                color: GameConfig.voidColor,
-                size: 28,
+                color: fgColor,
+                size: 27,
               ),
               const SizedBox(width: 6),
               Text(
                 'PLAY',
                 style: GoogleFonts.orbitron(
-                  color: GameConfig.voidColor,
-                  fontSize: 18,
+                  color: fgColor,
+                  fontSize: 17,
                   fontWeight: FontWeight.w900,
                   letterSpacing: 2.2,
                 ),

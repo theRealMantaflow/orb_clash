@@ -2,6 +2,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
+import '../game_mode.dart';
 import '../orbit_clash_game.dart';
 import 'skin_preview.dart';
 
@@ -57,13 +58,24 @@ class _HelpOverlayState extends State<HelpOverlay> {
                 ),
                 const SizedBox(width: 8),
                 _HelpTab(
-                  label: 'MATCH RULES',
+                  label: 'RULES',
                   icon: Icons.emoji_events_rounded,
                   selected: _tab == 2,
                   accent: const Color(0xFFFFD54F),
                   onTap: () {
                     widget.game.playUiTap();
                     setState(() => _tab = 2);
+                  },
+                ),
+                const SizedBox(width: 8),
+                _HelpTab(
+                  label: 'MODES',
+                  icon: Icons.layers_rounded,
+                  selected: _tab == 3,
+                  accent: TeamSide.emerald.color,
+                  onTap: () {
+                    widget.game.playUiTap();
+                    setState(() => _tab = 3);
                   },
                 ),
               ],
@@ -74,7 +86,8 @@ class _HelpOverlayState extends State<HelpOverlay> {
                 child: switch (_tab) {
                   0 => const _ControlsTab(),
                   1 => const _PolarityTab(),
-                  _ => const _MatchRulesTab(),
+                  2 => const _MatchRulesTab(),
+                  _ => const _ModesTab(),
                 },
               ),
             ),
@@ -278,6 +291,158 @@ class _MatchRulesTab extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _ModesTab extends StatelessWidget {
+  const _ModesTab();
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        // Team vs Polarity visual clarification strip.
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.22),
+              width: 1.1,
+            ),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 14,
+            runSpacing: 4,
+            children: [
+              _LegendPair(
+                label: 'TEAMS',
+                colorA: TeamSide.gold.color,
+                nameA: 'GOLD',
+                colorB: TeamSide.emerald.color,
+                nameB: 'EMERALD',
+              ),
+              _LegendPair(
+                label: 'POLARITY',
+                colorA: GameConfig.neonCyan,
+                nameA: 'CYAN',
+                colorB: GameConfig.neonMagenta,
+                nameB: 'MAGENTA',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 9),
+        const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _InfoCard(
+                icon: Icons.emoji_events_rounded,
+                accent: GameConfig.neonCyan,
+                title: 'BATTLE ROYALE',
+                body:
+                    '16 competitors, 90s shrinking red zone, no respawns. Outlast everyone or hold Rank #1 at 0:00.',
+              ),
+            ),
+            SizedBox(width: 9),
+            Expanded(
+              child: _InfoCard(
+                icon: Icons.local_fire_department_rounded,
+                accent: GameConfig.neonMagenta,
+                title: 'SURVIVAL',
+                body:
+                    'Full open arena with no zone. Waves escalate every 25s and a Crowned Boss spawns every 45s.',
+              ),
+            ),
+            SizedBox(width: 9),
+            Expanded(
+              child: _InfoCard(
+                icon: Icons.groups_rounded,
+                accent: Color(0xFFFFD54F),
+                title: '5v5 CLASH',
+                body:
+                    'Gold vs Emerald teams, 90s clock, 3s respawn with shield. First team to 25 KOs wins. Teammates never damage each other.',
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LegendPair extends StatelessWidget {
+  const _LegendPair({
+    required this.label,
+    required this.colorA,
+    required this.nameA,
+    required this.colorB,
+    required this.nameB,
+  });
+
+  final String label;
+  final Color colorA;
+  final String nameA;
+  final Color colorB;
+  final String nameB;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '$label:',
+          style: GoogleFonts.orbitron(
+            color: Colors.white60,
+            fontSize: 8.8,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: colorA, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 3),
+        Text(
+          nameA,
+          style: GoogleFonts.orbitron(
+            color: colorA,
+            fontSize: 8.8,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 5),
+          child: Text(
+            'vs',
+            style: TextStyle(color: Colors.white54, fontSize: 10),
+          ),
+        ),
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: colorB, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 3),
+        Text(
+          nameB,
+          style: GoogleFonts.orbitron(
+            color: colorB,
+            fontSize: 8.8,
+            fontWeight: FontWeight.w800,
+          ),
         ),
       ],
     );

@@ -29,15 +29,15 @@ enum GameMode {
 
   /// Short one-line description for mode selection cards.
   String get tagline => switch (this) {
-    GameMode.battleRoyale => '16-bot shrinking zone • 90s',
-    GameMode.survival => 'Endless waves • Boss giants',
-    GameMode.team5v5 => 'Gold vs Emerald • First to 25',
+    GameMode.battleRoyale => '16 Players • 90s Shrinking Zone',
+    GameMode.survival => 'Endless Waves • Boss Every 45s',
+    GameMode.team5v5 => 'Gold vs Emerald • First to 25 KOs',
   };
 
   /// Mode accent color (distinct from Cyan/Magenta polarity where needed).
   Color get accentColor => switch (this) {
     GameMode.battleRoyale => const Color(0xFF00F0FF),
-    GameMode.survival => const Color(0xFFFF9100),
+    GameMode.survival => const Color(0xFFFF00AA),
     GameMode.team5v5 => const Color(0xFFFFD54F),
   };
 

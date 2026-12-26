@@ -1,21 +1,29 @@
+import 'dart:math' as math;
+
 import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
+import '../game_mode.dart';
 import '../orbit_clash_game.dart';
 import 'skin_preview.dart';
 
-/// Compact match HUD overlay displaying:
-/// - Top-left: 90s Match Timer, Survivors Alive (e.g. 16/16), and Pause button
-/// - Top-right: Live Top-5 Leaderboard (orb count + knockouts)
-/// - Bottom-center: Animated Kill Feed toast
+/// Compact mode-aware match HUD overlay supporting Battle Royale, Endless
+/// Survival, and 5v5 Team Clash on 720x360dp landscape screens with zero blur.
 class MatchHud extends StatelessWidget {
   const MatchHud({super.key, required this.game});
 
   final OrbitClashGame game;
 
-  String _formatTime(double seconds) {
-    final int clamped = seconds.ceil().clamp(0, 999);
+  String _formatCountdown(double seconds) {
+    final int clamped = seconds.ceil().clamp(0, 5999);
+    final int mins = clamped ~/ 60;
+    final int secs = clamped % 60;
+    return '$mins:${secs.toString().padLeft(2, '0')}';
+  }
+
+  String _formatElapsed(double seconds) {
+    final int clamped = seconds.floor().clamp(0, 5999);
     final int mins = clamped ~/ 60;
     final int secs = clamped % 60;
     return '$mins:${secs.toString().padLeft(2, '0')}';
@@ -23,119 +31,245 @@ class MatchHud extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Top-left: Timer + Survivors Alive + tappable Pause button.
-          Align(
-            alignment: Alignment.topLeft,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 16, top: 10),
-              child: RepaintBoundary(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IgnorePointer(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ValueListenableBuilder<double>(
-                            valueListenable: game.matchTimeRemainingNotifier,
-                            builder: (context, remaining, _) {
-                              final bool urgent = remaining <= 15.0;
-                              final accent = urgent
-                                  ? GameConfig.zoneEdgeColor
-                                  : GameConfig.neonCyan;
-                              return _HudStatPill(
-                                icon: Icons.timer_rounded,
-                                text: _formatTime(remaining),
-                                accent: accent,
-                                pulseBorder: urgent,
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          ValueListenableBuilder<int>(
-                            valueListenable: game.aliveCountNotifier,
-                            builder: (context, alive, _) {
-                              return _HudStatPill(
-                                icon: Icons.group_rounded,
-                                text: '$alive/${GameConfig.totalCompetitors}',
-                                accent: alive <= 3
-                                    ? const Color(0xFFFFD54F)
-                                    : Colors.white,
-                              );
-                            },
-                          ),
-                        ],
+    return ValueListenableBuilder<GameMode>(
+      valueListenable: game.activeModeNotifier,
+      builder: (context, mode, _) {
+        return SafeArea(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Top-left cluster (mode-specific).
+              Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16, top: 10),
+                  child: RepaintBoundary(
+                    child: switch (mode) {
+                      GameMode.battleRoyale => _buildBrTopLeft(),
+                      GameMode.survival => _buildSurvivalTopLeft(),
+                      GameMode.team5v5 => _buildTeam5v5TopLeft(),
+                    },
+                  ),
+                ),
+              ),
+
+              // Top-center scoreboard pill for 5v5 Team Clash.
+              if (mode == GameMode.team5v5)
+                IgnorePointer(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: RepaintBoundary(
+                        child: _TeamScoreboardPill(game: game),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    _PauseHudButton(onTap: game.pauseMatch),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ),
 
-          // Top-right: Live Top-5 Leaderboard.
-          IgnorePointer(
-            child: Align(
-              alignment: Alignment.topRight,
-              child: Padding(
-                padding: const EdgeInsets.only(right: 16, top: 10),
-                child: RepaintBoundary(
-                  child: ValueListenableBuilder<List<LeaderboardEntry>>(
-                    valueListenable: game.leaderboardNotifier,
-                    builder: (context, entries, _) {
-                      return _LeaderboardCard(entries: entries);
-                    },
+              // Top-right card (mode-specific).
+              IgnorePointer(
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 16, top: 10),
+                    child: RepaintBoundary(
+                      child: mode == GameMode.survival
+                          ? _SurvivalStatusCard(game: game)
+                          : ValueListenableBuilder<List<LeaderboardEntry>>(
+                              valueListenable: game.leaderboardNotifier,
+                              builder: (context, entries, _) {
+                                return _LeaderboardCard(
+                                  entries: entries,
+                                  isTeamMode: mode == GameMode.team5v5,
+                                );
+                              },
+                            ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
 
-          // Bottom-center: Kill feed toast.
-          IgnorePointer(
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 18),
-                child: RepaintBoundary(
-                  child: ValueListenableBuilder<KillFeedMessage?>(
-                    valueListenable: game.killFeedNotifier,
-                    builder: (context, message, _) {
-                      return AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
-                        transitionBuilder: (child, anim) {
-                          return FadeTransition(
-                            opacity: anim,
-                            child: SlideTransition(
-                              position: Tween<Offset>(
-                                begin: const Offset(0, 0.35),
-                                end: Offset.zero,
-                              ).animate(anim),
-                              child: child,
-                            ),
+              // Non-blocking respawn countdown pill in 5v5.
+              if (mode == GameMode.team5v5)
+                IgnorePointer(
+                  child: Align(
+                    alignment: const Alignment(0, -0.18),
+                    child: RepaintBoundary(
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: game.playerRespawnTimerNotifier,
+                        builder: (context, remaining, _) {
+                          if (remaining <= 0.0) {
+                            return const SizedBox.shrink();
+                          }
+                          final int secs = remaining.ceil().clamp(1, 9);
+                          return _RespawnCountdownPill(seconds: secs);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Bottom-center: Kill feed toast.
+              IgnorePointer(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 18),
+                    child: RepaintBoundary(
+                      child: ValueListenableBuilder<KillFeedMessage?>(
+                        valueListenable: game.killFeedNotifier,
+                        builder: (context, message, _) {
+                          return AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            transitionBuilder: (child, anim) {
+                              return FadeTransition(
+                                opacity: anim,
+                                child: SlideTransition(
+                                  position: Tween<Offset>(
+                                    begin: const Offset(0, 0.35),
+                                    end: Offset.zero,
+                                  ).animate(anim),
+                                  child: child,
+                                ),
+                              );
+                            },
+                            child: message == null
+                                ? const SizedBox.shrink()
+                                : _KillFeedToast(
+                                    key: ValueKey<int>(message.id),
+                                    message: message,
+                                  ),
                           );
                         },
-                        child: message == null
-                            ? const SizedBox.shrink()
-                            : _KillFeedToast(
-                                key: ValueKey<int>(message.id),
-                                message: message,
-                              ),
-                      );
-                    },
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBrTopLeft() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IgnorePointer(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: game.matchTimeRemainingNotifier,
+                builder: (context, remaining, _) {
+                  final bool urgent = remaining <= 15.0;
+                  final accent = urgent
+                      ? GameConfig.zoneEdgeColor
+                      : GameConfig.neonCyan;
+                  return _HudStatPill(
+                    icon: Icons.timer_rounded,
+                    text: _formatCountdown(remaining),
+                    accent: accent,
+                    pulseBorder: urgent,
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
+              ValueListenableBuilder<int>(
+                valueListenable: game.aliveCountNotifier,
+                builder: (context, alive, _) {
+                  return _HudStatPill(
+                    icon: Icons.group_rounded,
+                    text: '$alive/${GameConfig.totalCompetitors}',
+                    accent: alive <= 3 ? const Color(0xFFFFD54F) : Colors.white,
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        _PauseHudButton(onTap: game.pauseMatch),
+      ],
+    );
+  }
+
+  Widget _buildSurvivalTopLeft() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IgnorePointer(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: game.survivalElapsedNotifier,
+                builder: (context, elapsed, _) {
+                  return _HudStatPill(
+                    icon: Icons.timer_rounded,
+                    text: _formatElapsed(elapsed),
+                    accent: GameConfig.neonCyan,
+                  );
+                },
+              ),
+              const SizedBox(width: 7),
+              ValueListenableBuilder<int>(
+                valueListenable: game.survivalWaveNotifier,
+                builder: (context, wave, _) {
+                  return _HudStatPill(
+                    icon: Icons.waves_rounded,
+                    text: 'WAVE $wave',
+                    accent: GameConfig.neonMagenta,
+                  );
+                },
+              ),
+              const SizedBox(width: 7),
+              ValueListenableBuilder<int>(
+                valueListenable: game.playerKnockoutsNotifier,
+                builder: (context, kos, _) {
+                  return _HudStatPill(
+                    icon: Icons.bolt_rounded,
+                    text: 'KO $kos',
+                    accent: const Color(0xFFFFD54F),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        _PauseHudButton(onTap: game.pauseMatch),
+      ],
+    );
+  }
+
+  Widget _buildTeam5v5TopLeft() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IgnorePointer(
+          child: ValueListenableBuilder<double>(
+            valueListenable: game.matchTimeRemainingNotifier,
+            builder: (context, remaining, _) {
+              final bool urgent = remaining <= 15.0;
+              final accent = urgent
+                  ? GameConfig.zoneEdgeColor
+                  : const Color(0xFFFFD54F);
+              return _HudStatPill(
+                icon: Icons.timer_rounded,
+                text: _formatCountdown(remaining),
+                accent: accent,
+                pulseBorder: urgent,
+              );
+            },
+          ),
+        ),
+        const SizedBox(width: 8),
+        _PauseHudButton(onTap: game.pauseMatch),
+      ],
     );
   }
 }
@@ -210,8 +344,342 @@ class _HudStatPill extends StatelessWidget {
             text,
             style: GoogleFonts.orbitron(
               color: Colors.white,
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: FontWeight.w700,
+              letterSpacing: 0.9,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SurvivalStatusCard extends StatelessWidget {
+  const _SurvivalStatusCard({required this.game});
+
+  final OrbitClashGame game;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 148,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: GameConfig.backgroundColor.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: GameConfig.neonMagenta.withValues(alpha: 0.65),
+          width: 1.3,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.local_fire_department_rounded,
+                color: GameConfig.neonMagenta,
+                size: 13,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                'SURVIVAL',
+                style: GoogleFonts.orbitron(
+                  color: GameConfig.neonMagenta,
+                  fontSize: 9.2,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.1,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          ValueListenableBuilder<int>(
+            valueListenable: game.playerScoreNotifier,
+            builder: (context, score, _) {
+              final int savedBest = game.storage.survivalHighScore;
+              final bool beatingBest = score > savedBest && score > 0;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _CompactMetricRow(
+                    label: 'SCORE',
+                    value: '$score',
+                    valueColor: beatingBest
+                        ? const Color(0xFFFFD54F)
+                        : GameConfig.neonCyan,
+                  ),
+                  const SizedBox(height: 3),
+                  _CompactMetricRow(
+                    label: 'BEST',
+                    value: '${math.max(score, savedBest)}',
+                    valueColor: beatingBest
+                        ? const Color(0xFFFFD54F)
+                        : Colors.white70,
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 3),
+          ValueListenableBuilder<int>(
+            valueListenable: game.aliveCountNotifier,
+            builder: (context, alive, _) {
+              final int botsAlive = math.max(0, alive - 1);
+              return _CompactMetricRow(
+                label: 'BOTS ALIVE',
+                value: '$botsAlive',
+                valueColor: Colors.white,
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactMetricRow extends StatelessWidget {
+  const _CompactMetricRow({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.orbitron(
+              color: Colors.white60,
+              fontSize: 8.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+            ),
+          ),
+        ),
+        Text(
+          value,
+          style: GoogleFonts.orbitron(
+            color: valueColor,
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TeamScoreboardPill extends StatelessWidget {
+  const _TeamScoreboardPill({required this.game});
+
+  final OrbitClashGame game;
+
+  @override
+  Widget build(BuildContext context) {
+    final int target = gameModeConfig(GameMode.team5v5).targetTeamKos;
+    final Color gold = TeamSide.gold.color;
+    final Color emerald = TeamSide.emerald.color;
+
+    return ValueListenableBuilder<int>(
+      valueListenable: game.teamGoldKosNotifier,
+      builder: (context, goldKos, _) {
+        return ValueListenableBuilder<int>(
+          valueListenable: game.teamEmeraldKosNotifier,
+          builder: (context, emeraldKos, _) {
+            final double goldFrac = (goldKos / target).clamp(0.0, 1.0);
+            final double emeraldFrac = (emeraldKos / target).clamp(0.0, 1.0);
+
+            return Container(
+              width: 242,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: GameConfig.backgroundColor.withValues(alpha: 0.88),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.25),
+                  width: 1.3,
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: gold,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'GOLD',
+                            style: GoogleFonts.orbitron(
+                              color: gold,
+                              fontSize: 9.0,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '$goldKos',
+                            style: GoogleFonts.orbitron(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        '/$target',
+                        style: GoogleFonts.orbitron(
+                          color: Colors.white54,
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$emeraldKos',
+                            style: GoogleFonts.orbitron(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'EMERALD',
+                            style: GoogleFonts.orbitron(
+                              color: emerald,
+                              fontSize: 9.0,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: emerald,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 4,
+                          alignment: Alignment.centerLeft,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                          child: FractionallySizedBox(
+                            widthFactor: goldFrac,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: gold,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Container(
+                          height: 4,
+                          alignment: Alignment.centerRight,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                          child: FractionallySizedBox(
+                            widthFactor: emeraldFrac,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: emerald,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _RespawnCountdownPill extends StatelessWidget {
+  const _RespawnCountdownPill({required this.seconds});
+
+  final int seconds;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+      decoration: BoxDecoration(
+        color: GameConfig.backgroundColor.withValues(alpha: 0.88),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: TeamSide.gold.color.withValues(alpha: 0.90),
+          width: 1.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.refresh_rounded,
+            color: TeamSide.gold.color,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'ELIMINATED — RESPAWNING IN $seconds...',
+            style: GoogleFonts.orbitron(
+              color: Colors.white,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w800,
               letterSpacing: 1.0,
             ),
           ),
@@ -222,9 +690,13 @@ class _HudStatPill extends StatelessWidget {
 }
 
 class _LeaderboardCard extends StatelessWidget {
-  const _LeaderboardCard({required this.entries});
+  const _LeaderboardCard({
+    required this.entries,
+    this.isTeamMode = false,
+  });
 
   final List<LeaderboardEntry> entries;
+  final bool isTeamMode;
 
   @override
   Widget build(BuildContext context) {
@@ -245,19 +717,19 @@ class _LeaderboardCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.leaderboard_rounded,
-                color: GameConfig.neonCyan,
+                color: isTeamMode ? TeamSide.gold.color : GameConfig.neonCyan,
                 size: 12,
               ),
               const SizedBox(width: 5),
               Text(
-                'TOP 5',
+                isTeamMode ? 'TOP 5 CLASH' : 'TOP 5',
                 style: GoogleFonts.orbitron(
-                  color: GameConfig.neonCyan,
-                  fontSize: 9.5,
+                  color: isTeamMode ? TeamSide.gold.color : GameConfig.neonCyan,
+                  fontSize: 9.2,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 1.3,
+                  letterSpacing: 1.1,
                 ),
               ),
               const Spacer(),
@@ -274,7 +746,11 @@ class _LeaderboardCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           for (int i = 0; i < entries.length; i++)
-            _LeaderboardRow(rank: i + 1, entry: entries[i]),
+            _LeaderboardRow(
+              rank: i + 1,
+              entry: entries[i],
+              isTeamMode: isTeamMode,
+            ),
         ],
       ),
     );
@@ -282,27 +758,37 @@ class _LeaderboardCard extends StatelessWidget {
 }
 
 class _LeaderboardRow extends StatelessWidget {
-  const _LeaderboardRow({required this.rank, required this.entry});
+  const _LeaderboardRow({
+    required this.rank,
+    required this.entry,
+    required this.isTeamMode,
+  });
 
   final int rank;
   final LeaderboardEntry entry;
+  final bool isTeamMode;
 
   @override
   Widget build(BuildContext context) {
     final bool isPlayer = entry.isPlayer;
-    final Color polarityColor = entry.polarity.color;
+    final Color dotColor = isTeamMode && entry.team != null
+        ? entry.team!.color
+        : entry.polarity.color;
+    final Color highlightColor = isTeamMode && entry.team != null
+        ? entry.team!.color
+        : GameConfig.neonCyan;
 
     return Container(
       margin: const EdgeInsets.only(top: 2.5),
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
       decoration: BoxDecoration(
         color: isPlayer
-            ? GameConfig.neonCyan.withValues(alpha: 0.18)
+            ? highlightColor.withValues(alpha: 0.18)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
         border: isPlayer
             ? Border.all(
-                color: GameConfig.neonCyan.withValues(alpha: 0.7),
+                color: highlightColor.withValues(alpha: 0.72),
                 width: 1.0,
               )
             : null,
@@ -325,7 +811,7 @@ class _LeaderboardRow extends StatelessWidget {
             height: 6.5,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: polarityColor,
+              color: dotColor,
             ),
           ),
           const SizedBox(width: 5),
@@ -343,7 +829,9 @@ class _LeaderboardRow extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: GoogleFonts.orbitron(
-                color: isPlayer ? Colors.white : Colors.white.withValues(alpha: 0.85),
+                color: isPlayer
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.85),
                 fontSize: 9.0,
                 fontWeight: isPlayer ? FontWeight.w800 : FontWeight.w600,
               ),
@@ -353,7 +841,7 @@ class _LeaderboardRow extends StatelessWidget {
           Text(
             '${entry.score}',
             style: GoogleFonts.orbitron(
-              color: isPlayer ? GameConfig.neonCyan : Colors.white70,
+              color: isPlayer ? highlightColor : Colors.white70,
               fontSize: 9.5,
               fontWeight: FontWeight.w700,
             ),
@@ -535,14 +1023,14 @@ class _PauseActionButton extends StatelessWidget {
   }
 }
 
-/// Modal overlay displayed when a match ends (Victory or Eliminated).
+/// Mode-aware modal overlay displayed when a match ends.
 class MatchEndOverlay extends StatelessWidget {
   const MatchEndOverlay({super.key, required this.game});
 
   final OrbitClashGame game;
 
   String _formatSurvived(double seconds) {
-    final int s = seconds.round().clamp(0, 999);
+    final int s = seconds.round().clamp(0, 5999);
     final int mins = s ~/ 60;
     final int rem = s % 60;
     return '$mins:${rem.toString().padLeft(2, '0')}';
@@ -555,20 +1043,116 @@ class MatchEndOverlay extends StatelessWidget {
       builder: (context, result, _) {
         if (result == null) return const SizedBox.shrink();
 
+        final GameMode mode = result.mode;
         final bool victory = result.isVictory;
-        final Color accent = victory
-            ? const Color(0xFFFFD54F)
-            : GameConfig.neonMagenta;
-        final String title = victory
-            ? 'VICTORY!'
-            : (result.timerExpired
-                  ? 'TIME UP!'
-                  : 'ELIMINATED');
-        final String subtitle = victory
-            ? (result.wonByLastStanding
-                  ? 'LAST ORB STANDING'
-                  : '#1 ON THE LEADERBOARD')
-            : 'FINISHED #${result.finalRank} OF ${GameConfig.totalCompetitors}';
+        final Color modeAccent = mode.accentColor;
+
+        final Color accent;
+        final IconData headerIcon;
+        final String title;
+        final String subtitle;
+        final String coinsDetail;
+        final List<Widget> statTiles;
+
+        switch (mode) {
+          case GameMode.battleRoyale:
+            accent = victory
+                ? const Color(0xFFFFD54F)
+                : GameConfig.neonMagenta;
+            headerIcon = victory
+                ? Icons.emoji_events_rounded
+                : Icons.dangerous_rounded;
+            title = victory
+                ? 'VICTORY!'
+                : (result.timerExpired ? 'TIME UP!' : 'ELIMINATED');
+            subtitle = victory
+                ? (result.wonByLastStanding
+                      ? 'LAST ORB STANDING'
+                      : '#1 ON THE LEADERBOARD')
+                : 'FINISHED #${result.finalRank} OF ${GameConfig.totalCompetitors}';
+            coinsDetail =
+                'Placement +${result.placementCoins}  •  KOs +${result.koCoins}';
+            statTiles = [
+              _EndStatTile(label: 'RANK', value: '#${result.finalRank}'),
+              _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
+              _EndStatTile(
+                label: 'HIGH SCORE',
+                value: '${result.highScore}',
+                valueColor: result.isNewHighScore
+                    ? const Color(0xFFFFD54F)
+                    : Colors.white,
+              ),
+              _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
+              _EndStatTile(
+                label: 'SURVIVED',
+                value: _formatSurvived(result.timeSurvived),
+              ),
+            ];
+
+          case GameMode.survival:
+            accent = result.isNewHighScore
+                ? const Color(0xFFFFD54F)
+                : GameConfig.neonMagenta;
+            headerIcon = result.isNewHighScore
+                ? Icons.workspace_premium_rounded
+                : Icons.local_fire_department_rounded;
+            title = result.isNewHighScore ? 'NEW RECORD!' : 'RUN COMPLETE';
+            subtitle = 'REACHED WAVE ${result.waveReached ?? 1}';
+            coinsDetail =
+                'Time +${result.placementCoins}  •  KOs +${result.koCoins}';
+            statTiles = [
+              _EndStatTile(
+                label: 'WAVE',
+                value: '${result.waveReached ?? 1}',
+                valueColor: GameConfig.neonMagenta,
+              ),
+              _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
+              _EndStatTile(
+                label: 'HIGH SCORE',
+                value: '${result.highScore}',
+                valueColor: result.isNewHighScore
+                    ? const Color(0xFFFFD54F)
+                    : Colors.white,
+              ),
+              _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
+              _EndStatTile(
+                label: 'SURVIVED',
+                value: _formatSurvived(result.timeSurvived),
+              ),
+            ];
+
+          case GameMode.team5v5:
+            final int goldKos = result.teamGoldKos ?? 0;
+            final int emeraldKos = result.teamEmeraldKos ?? 0;
+            accent = victory ? TeamSide.gold.color : TeamSide.emerald.color;
+            headerIcon = victory
+                ? Icons.emoji_events_rounded
+                : Icons.shield_rounded;
+            title = victory ? 'TEAM GOLD WINS!' : 'TEAM EMERALD WINS!';
+            subtitle = result.timerExpired
+                ? 'TIME UP  •  FINAL SCORE'
+                : 'FIRST TO ${gameModeConfig(GameMode.team5v5).targetTeamKos} KOs';
+            coinsDetail =
+                'Match +${result.placementCoins}  •  KOs +${result.koCoins}';
+            statTiles = [
+              _EndStatTile(
+                label: 'GOLD',
+                value: '$goldKos',
+                valueColor: TeamSide.gold.color,
+              ),
+              _EndStatTile(
+                label: 'EMERALD',
+                value: '$emeraldKos',
+                valueColor: TeamSide.emerald.color,
+              ),
+              _EndStatTile(label: 'YOUR SCORE', value: '${result.peakScore}'),
+              _EndStatTile(label: 'YOUR KOs', value: '${result.knockouts}'),
+              _EndStatTile(
+                label: 'TIME',
+                value: _formatSurvived(result.timeSurvived),
+              ),
+            ];
+        }
 
         return Container(
           color: const Color(0xB0060811),
@@ -577,8 +1161,8 @@ class MatchEndOverlay extends StatelessWidget {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Container(
-                  width: 468,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  width: 486,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                   decoration: BoxDecoration(
                     color: GameConfig.backgroundColor.withValues(alpha: 0.95),
                     borderRadius: BorderRadius.circular(20),
@@ -587,81 +1171,104 @@ class MatchEndOverlay extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      // Mode badge pill at top of results card
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: modeAccent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: modeAccent.withValues(alpha: 0.65),
+                            width: 1.1,
+                          ),
+                        ),
+                        child: Text(
+                          mode.title.toUpperCase(),
+                          style: GoogleFonts.orbitron(
+                            color: modeAccent,
+                            fontSize: 8.8,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.3,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
                       // Title header row
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            victory
-                                ? Icons.emoji_events_rounded
-                                : Icons.dangerous_rounded,
-                            color: accent,
-                            size: 32,
-                          ),
+                          Icon(headerIcon, color: accent, size: 30),
                           const SizedBox(width: 10),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    title,
-                                    style: GoogleFonts.orbitron(
-                                      color: Colors.white,
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 1.8,
-                                    ),
-                                  ),
-                                  if (result.isNewHighScore) ...[
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0x33FFD54F),
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: const Color(0xFFFFD54F),
-                                          width: 1.1,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        'NEW BEST',
-                                        style: GoogleFonts.orbitron(
-                                          color: const Color(0xFFFFD54F),
-                                          fontSize: 8.5,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 1.0,
-                                        ),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 2,
+                                  children: [
+                                    Text(
+                                      title,
+                                      style: GoogleFonts.orbitron(
+                                        color: Colors.white,
+                                        fontSize: 19,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1.5,
                                       ),
                                     ),
+                                    if (result.isNewHighScore)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x33FFD54F),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: const Color(0xFFFFD54F),
+                                            width: 1.1,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          'NEW BEST',
+                                          style: GoogleFonts.orbitron(
+                                            color: const Color(0xFFFFD54F),
+                                            fontSize: 8.5,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 1.0,
+                                          ),
+                                        ),
+                                      ),
                                   ],
-                                ],
-                              ),
-                              Text(
-                                subtitle,
-                                style: GoogleFonts.orbitron(
-                                  color: accent,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.2,
                                 ),
-                              ),
-                            ],
+                                Text(
+                                  subtitle,
+                                  style: GoogleFonts.orbitron(
+                                    color: accent,
+                                    fontSize: 9.8,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.1,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 11),
 
                       // Coins earned breakdown strip
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
-                          vertical: 8,
+                          vertical: 7,
                         ),
                         decoration: BoxDecoration(
                           color: const Color(0x1FFFD54F),
@@ -677,14 +1284,14 @@ class MatchEndOverlay extends StatelessWidget {
                             const Icon(
                               Icons.monetization_on_rounded,
                               color: Color(0xFFFFD54F),
-                              size: 20,
+                              size: 19,
                             ),
                             const SizedBox(width: 6),
                             Text(
                               '+${result.totalCoinsEarned} COINS',
                               style: GoogleFonts.orbitron(
                                 color: const Color(0xFFFFE58A),
-                                fontSize: 13.5,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 1.0,
                               ),
@@ -692,7 +1299,7 @@ class MatchEndOverlay extends StatelessWidget {
                             const SizedBox(width: 12),
                             Flexible(
                               child: Text(
-                                'Placement +${result.placementCoins}  •  KOs +${result.koCoins}',
+                                coinsDetail,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.orbitron(
@@ -705,38 +1312,14 @@ class MatchEndOverlay extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 11),
 
-                      // Stats row
+                      // Mode-specific stat tiles (never shows raw orb count).
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _EndStatTile(
-                            label: 'RANK',
-                            value: '#${result.finalRank}',
-                          ),
-                          _EndStatTile(
-                            label: 'SCORE',
-                            value: '${result.peakScore}',
-                          ),
-                          _EndStatTile(
-                            label: 'HIGH SCORE',
-                            value: '${result.highScore}',
-                            valueColor: result.isNewHighScore
-                                ? const Color(0xFFFFD54F)
-                                : Colors.white,
-                          ),
-                          _EndStatTile(
-                            label: 'KOs',
-                            value: '${result.knockouts}',
-                          ),
-                          _EndStatTile(
-                            label: 'SURVIVED',
-                            value: _formatSurvived(result.timeSurvived),
-                          ),
-                        ],
+                        children: statTiles,
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 13),
 
                       // Action buttons: MAIN MENU & PLAY AGAIN
                       Row(
@@ -830,7 +1413,7 @@ class _EndStatTile extends StatelessWidget {
           value,
           style: GoogleFonts.orbitron(
             color: valueColor,
-            fontSize: 16,
+            fontSize: 15.5,
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -839,9 +1422,9 @@ class _EndStatTile extends StatelessWidget {
           label,
           style: GoogleFonts.orbitron(
             color: Colors.white54,
-            fontSize: 8.5,
+            fontSize: 8.2,
             fontWeight: FontWeight.w700,
-            letterSpacing: 1.0,
+            letterSpacing: 0.9,
           ),
         ),
       ],

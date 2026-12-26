@@ -35,6 +35,7 @@ class LeaderboardEntry {
     required this.polarity,
     required this.isPlayer,
     required this.hasCrown,
+    this.team,
   });
 
   final String name;
@@ -44,6 +45,7 @@ class LeaderboardEntry {
   final Polarity polarity;
   final bool isPlayer;
   final bool hasCrown;
+  final TeamSide? team;
 }
 
 /// Kill feed toast notification shown at bottom-center.
@@ -304,6 +306,8 @@ class OrbitClashGame extends FlameGame {
   final ValueNotifier<int> orbCountNotifier = ValueNotifier<int>(
     GameConfig.playerStartingOrbs,
   );
+  final ValueNotifier<int> playerScoreNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> playerKnockoutsNotifier = ValueNotifier<int>(0);
   final ValueNotifier<bool> hasCrownNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<double> flipCooldownProgressNotifier =
       ValueNotifier<double>(0.0);
@@ -484,6 +488,8 @@ class OrbitClashGame extends FlameGame {
     polarityNotifier.value = newPlayer.polarity;
     shotgunHeldNotifier.value = false;
     orbCountNotifier.value = newPlayer.orbCount;
+    playerScoreNotifier.value = newPlayer.score;
+    playerKnockoutsNotifier.value = newPlayer.knockouts;
     hasCrownNotifier.value = newPlayer.hasCrown;
     flipCooldownProgressNotifier.value = 0.0;
     matchTimeRemainingNotifier.value = _matchTimeRemaining;
@@ -1463,10 +1469,21 @@ class OrbitClashGame extends FlameGame {
   }
 
   void _refreshLeaderboard() {
+    final currentPlayer = _player;
+    if (currentPlayer != null) {
+      if (playerScoreNotifier.value != currentPlayer.score) {
+        playerScoreNotifier.value = currentPlayer.score;
+      }
+      if (playerKnockoutsNotifier.value != currentPlayer.knockouts) {
+        playerKnockoutsNotifier.value = currentPlayer.knockouts;
+      }
+    }
+
+    final bool includeRespawning = gameModeConfig(_activeMode).allowRespawn;
     _aliveScratch.clear();
     for (int i = 0; i < _entities.length; i++) {
       final e = _entities[i];
-      if (e.isAlive) _aliveScratch.add(e);
+      if (e.isAlive || includeRespawning) _aliveScratch.add(e);
     }
     _aliveScratch.sort(_compareEntities);
 
@@ -1483,7 +1500,8 @@ class OrbitClashGame extends FlameGame {
             p.knockouts != e.knockouts ||
             p.polarity != e.polarity ||
             p.hasCrown != e.hasCrown ||
-            p.isPlayer != identical(e, _player)) {
+            p.team != e.team ||
+            p.isPlayer != identical(e, currentPlayer)) {
           changed = true;
           break;
         }
@@ -1501,8 +1519,9 @@ class OrbitClashGame extends FlameGame {
           orbCount: e.orbCount,
           knockouts: e.knockouts,
           polarity: e.polarity,
-          isPlayer: identical(e, _player),
+          isPlayer: identical(e, currentPlayer),
           hasCrown: e.hasCrown,
+          team: e.team,
         ),
       );
     }
@@ -2070,6 +2089,10 @@ class OrbitClashGame extends FlameGame {
       }
       killer.triggerHappyEyes(duration: 1.2);
       killer.syncPeakScore();
+      if (identical(killer, _player)) {
+        playerKnockoutsNotifier.value = killer.knockouts;
+        playerScoreNotifier.value = killer.score;
+      }
     }
 
     // Track team KO counters in 5v5.
@@ -2374,6 +2397,8 @@ class OrbitClashGame extends FlameGame {
     polarityNotifier.dispose();
     shotgunHeldNotifier.dispose();
     orbCountNotifier.dispose();
+    playerScoreNotifier.dispose();
+    playerKnockoutsNotifier.dispose();
     hasCrownNotifier.dispose();
     flipCooldownProgressNotifier.dispose();
     matchTimeRemainingNotifier.dispose();
