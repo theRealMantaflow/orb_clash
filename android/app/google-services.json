@@ -12,7 +12,20 @@
           "package_name": "com.loomgames.orbit_clash"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "809392491216-k1kdbvviua2u1l89429iiidbloptm1gu.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.loomgames.orbit_clash",
+            "certificate_hash": "49ae5cb3c7f09e84138e13a3e24300b3f5752613"
+          }
+        },
+        {
+          "client_id": "809392491216-11ibsjh6bhk6i929u324fs2cvfn8h6g2.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyBuPeo5qZt3YpX-QLTNOYd8kGvnTXczQgs"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "809392491216-11ibsjh6bhk6i929u324fs2cvfn8h6g2.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

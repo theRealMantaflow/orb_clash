@@ -50,6 +50,7 @@ class AudioService {
   bool _initialized = false;
   bool _disposed = false;
   bool _nativeReady = false;
+  bool _adPaused = false;
 
   int _lastPickupMs = 0;
   int _lastClashMs = 0;
@@ -173,7 +174,35 @@ class AudioService {
     _fire(_SfxId.uiTap, volume: 0.60);
   }
 
-  bool _canPlay() => !_disposed && _nativeReady && storage.sfxEnabled;
+  bool _canPlay() => !_disposed && !_adPaused && _nativeReady && storage.sfxEnabled;
+
+  /// Pauses active SoundPool streams and gates new SFX while a fullscreen ad is open.
+  void pauseForAd() {
+    if (_adPaused) return;
+    _adPaused = true;
+    if (!_nativeReady || _disposed) return;
+    unawaited(
+      _channel.invokeMethod<void>('pauseAudio').catchError((Object e) {
+        if (kDebugMode) {
+          debugPrint('AudioService pauseAudio failed: $e');
+        }
+      }),
+    );
+  }
+
+  /// Resumes SoundPool streams and SFX playback after a fullscreen ad closes.
+  void resumeAfterAd() {
+    if (!_adPaused) return;
+    _adPaused = false;
+    if (!_nativeReady || _disposed) return;
+    unawaited(
+      _channel.invokeMethod<void>('resumeAudio').catchError((Object e) {
+        if (kDebugMode) {
+          debugPrint('AudioService resumeAudio failed: $e');
+        }
+      }),
+    );
+  }
 
   /// Allows up to 2 SFX per 20ms window; high-priority sounds always preempt.
   bool _allowBurst(_SfxId id, int nowMs) {

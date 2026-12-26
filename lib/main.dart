@@ -1,16 +1,23 @@
+import 'dart:async';
+
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flame/game.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'src/config.dart';
 import 'src/orbit_clash_game.dart';
+import 'src/services/ad_service.dart';
 import 'src/services/audio_service.dart';
+import 'src/services/cloud_sync_service.dart';
 import 'src/services/haptic_service.dart';
 import 'src/services/storage_service.dart';
 import 'src/ui/controls_overlay.dart';
 import 'src/ui/help_overlay.dart';
 import 'src/ui/main_menu_overlay.dart';
 import 'src/ui/match_hud.dart';
+import 'src/ui/revive_overlay.dart';
 import 'src/ui/settings_overlay.dart';
 import 'src/ui/shop_overlay.dart';
 
@@ -29,7 +36,34 @@ Future<void> main() async {
   final haptics = HapticService(storage: storage);
   await haptics.init();
 
-  runApp(OrbitClashApp(storage: storage, audio: audio, haptics: haptics));
+  bool firebaseReady = false;
+  try {
+    await Firebase.initializeApp();
+    firebaseReady = true;
+  } catch (e) {
+    if (kDebugMode) {
+      debugPrint('Firebase.initializeApp fallback (offline/unconfigured): $e');
+    }
+  }
+
+  final cloudSync = CloudSyncService(storage: storage);
+  await cloudSync.init(firebaseReady: firebaseReady);
+  storage.onSyncableChange = () {
+    unawaited(cloudSync.syncNow());
+  };
+
+  final adService = AdService(storage: storage, audio: audio);
+  unawaited(adService.init());
+
+  runApp(
+    OrbitClashApp(
+      storage: storage,
+      audio: audio,
+      haptics: haptics,
+      cloudSync: cloudSync,
+      adService: adService,
+    ),
+  );
 }
 
 class OrbitClashApp extends StatefulWidget {
@@ -38,11 +72,15 @@ class OrbitClashApp extends StatefulWidget {
     required this.storage,
     required this.audio,
     required this.haptics,
+    required this.cloudSync,
+    required this.adService,
   });
 
   final StorageService storage;
   final AudioService audio;
   final HapticService haptics;
+  final CloudSyncService cloudSync;
+  final AdService adService;
 
   @override
   State<OrbitClashApp> createState() => _OrbitClashAppState();
@@ -53,10 +91,15 @@ class _OrbitClashAppState extends State<OrbitClashApp> {
     storage: widget.storage,
     audio: widget.audio,
     haptics: widget.haptics,
+    cloudSync: widget.cloudSync,
+    adService: widget.adService,
   );
 
   @override
   void dispose() {
+    widget.storage.onSyncableChange = null;
+    widget.adService.dispose();
+    widget.cloudSync.dispose();
     widget.audio.dispose();
     super.dispose();
   }
@@ -87,6 +130,8 @@ class _OrbitClashAppState extends State<OrbitClashApp> {
                 PauseOverlay(game: game),
             GameConfig.matchEndOverlayId: (context, game) =>
                 MatchEndOverlay(game: game),
+            GameConfig.reviveOverlayId: (context, game) =>
+                ReviveOverlay(game: game),
             GameConfig.helpOverlayId: (context, game) =>
                 HelpOverlay(game: game),
             GameConfig.settingsOverlayId: (context, game) =>

@@ -1029,6 +1029,41 @@ class MatchEndOverlay extends StatelessWidget {
 
   final OrbitClashGame game;
 
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<MatchResult?>(
+      valueListenable: game.matchResultNotifier,
+      builder: (context, result, _) {
+        if (result == null) return const SizedBox.shrink();
+        return _MatchEndCard(
+          key: ObjectKey(result),
+          game: game,
+          result: result,
+        );
+      },
+    );
+  }
+}
+
+class _MatchEndCard extends StatefulWidget {
+  const _MatchEndCard({
+    super.key,
+    required this.game,
+    required this.result,
+  });
+
+  final OrbitClashGame game;
+  final MatchResult result;
+
+  @override
+  State<_MatchEndCard> createState() => _MatchEndCardState();
+}
+
+class _MatchEndCardState extends State<_MatchEndCard> {
+  bool _doubleCoinsClaimed = false;
+  bool _isClaimingDouble = false;
+  bool _isLeaving = false;
+
   String _formatSurvived(double seconds) {
     final int s = seconds.round().clamp(0, 5999);
     final int mins = s ~/ 60;
@@ -1036,359 +1071,476 @@ class MatchEndOverlay extends StatelessWidget {
     return '$mins:${rem.toString().padLeft(2, '0')}';
   }
 
+  Future<void> _onClaimDoubleCoins() async {
+    if (_isClaimingDouble || _doubleCoinsClaimed || _isLeaving) return;
+    setState(() {
+      _isClaimingDouble = true;
+    });
+    final bool earned = await widget.game.claimDoubleCoins(widget.result);
+    if (!mounted) return;
+    setState(() {
+      _isClaimingDouble = false;
+      if (earned) {
+        _doubleCoinsClaimed = true;
+      }
+    });
+  }
+
+  Future<void> _onMainMenu() async {
+    if (_isLeaving || _isClaimingDouble) return;
+    setState(() {
+      _isLeaving = true;
+    });
+    await widget.game.leaveResultsToMenu();
+  }
+
+  Future<void> _onPlayAgain() async {
+    if (_isLeaving || _isClaimingDouble) return;
+    setState(() {
+      _isLeaving = true;
+    });
+    await widget.game.leaveResultsAndRestart();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<MatchResult?>(
-      valueListenable: game.matchResultNotifier,
-      builder: (context, result, _) {
-        if (result == null) return const SizedBox.shrink();
+    final result = widget.result;
+    final GameMode mode = result.mode;
+    final bool victory = result.isVictory;
+    final Color modeAccent = mode.accentColor;
 
-        final GameMode mode = result.mode;
-        final bool victory = result.isVictory;
-        final Color modeAccent = mode.accentColor;
+    final Color accent;
+    final IconData headerIcon;
+    final String title;
+    final String subtitle;
+    final String coinsDetail;
+    final List<Widget> statTiles;
 
-        final Color accent;
-        final IconData headerIcon;
-        final String title;
-        final String subtitle;
-        final String coinsDetail;
-        final List<Widget> statTiles;
-
-        switch (mode) {
-          case GameMode.battleRoyale:
-            accent = victory
+    switch (mode) {
+      case GameMode.battleRoyale:
+        accent = victory ? const Color(0xFFFFD54F) : GameConfig.neonMagenta;
+        headerIcon = victory
+            ? Icons.emoji_events_rounded
+            : Icons.dangerous_rounded;
+        title = victory
+            ? 'VICTORY!'
+            : (result.timerExpired ? 'TIME UP!' : 'ELIMINATED');
+        subtitle = victory
+            ? (result.wonByLastStanding
+                  ? 'LAST ORB STANDING'
+                  : '#1 ON THE LEADERBOARD')
+            : 'FINISHED #${result.finalRank} OF ${GameConfig.totalCompetitors}';
+        coinsDetail =
+            'Placement +${result.placementCoins}  •  KOs +${result.koCoins}';
+        statTiles = [
+          _EndStatTile(label: 'RANK', value: '#${result.finalRank}'),
+          _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
+          _EndStatTile(
+            label: 'HIGH SCORE',
+            value: '${result.highScore}',
+            valueColor: result.isNewHighScore
                 ? const Color(0xFFFFD54F)
-                : GameConfig.neonMagenta;
-            headerIcon = victory
-                ? Icons.emoji_events_rounded
-                : Icons.dangerous_rounded;
-            title = victory
-                ? 'VICTORY!'
-                : (result.timerExpired ? 'TIME UP!' : 'ELIMINATED');
-            subtitle = victory
-                ? (result.wonByLastStanding
-                      ? 'LAST ORB STANDING'
-                      : '#1 ON THE LEADERBOARD')
-                : 'FINISHED #${result.finalRank} OF ${GameConfig.totalCompetitors}';
-            coinsDetail =
-                'Placement +${result.placementCoins}  •  KOs +${result.koCoins}';
-            statTiles = [
-              _EndStatTile(label: 'RANK', value: '#${result.finalRank}'),
-              _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
-              _EndStatTile(
-                label: 'HIGH SCORE',
-                value: '${result.highScore}',
-                valueColor: result.isNewHighScore
-                    ? const Color(0xFFFFD54F)
-                    : Colors.white,
-              ),
-              _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
-              _EndStatTile(
-                label: 'SURVIVED',
-                value: _formatSurvived(result.timeSurvived),
-              ),
-            ];
+                : Colors.white,
+          ),
+          _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
+          _EndStatTile(
+            label: 'SURVIVED',
+            value: _formatSurvived(result.timeSurvived),
+          ),
+        ];
 
-          case GameMode.survival:
-            accent = result.isNewHighScore
+      case GameMode.survival:
+        accent = result.isNewHighScore
+            ? const Color(0xFFFFD54F)
+            : GameConfig.neonMagenta;
+        headerIcon = result.isNewHighScore
+            ? Icons.workspace_premium_rounded
+            : Icons.local_fire_department_rounded;
+        title = result.isNewHighScore ? 'NEW RECORD!' : 'RUN COMPLETE';
+        subtitle = 'REACHED WAVE ${result.waveReached ?? 1}';
+        coinsDetail =
+            'Time +${result.placementCoins}  •  KOs +${result.koCoins}';
+        statTiles = [
+          _EndStatTile(
+            label: 'WAVE',
+            value: '${result.waveReached ?? 1}',
+            valueColor: GameConfig.neonMagenta,
+          ),
+          _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
+          _EndStatTile(
+            label: 'HIGH SCORE',
+            value: '${result.highScore}',
+            valueColor: result.isNewHighScore
                 ? const Color(0xFFFFD54F)
-                : GameConfig.neonMagenta;
-            headerIcon = result.isNewHighScore
-                ? Icons.workspace_premium_rounded
-                : Icons.local_fire_department_rounded;
-            title = result.isNewHighScore ? 'NEW RECORD!' : 'RUN COMPLETE';
-            subtitle = 'REACHED WAVE ${result.waveReached ?? 1}';
-            coinsDetail =
-                'Time +${result.placementCoins}  •  KOs +${result.koCoins}';
-            statTiles = [
-              _EndStatTile(
-                label: 'WAVE',
-                value: '${result.waveReached ?? 1}',
-                valueColor: GameConfig.neonMagenta,
-              ),
-              _EndStatTile(label: 'SCORE', value: '${result.peakScore}'),
-              _EndStatTile(
-                label: 'HIGH SCORE',
-                value: '${result.highScore}',
-                valueColor: result.isNewHighScore
-                    ? const Color(0xFFFFD54F)
-                    : Colors.white,
-              ),
-              _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
-              _EndStatTile(
-                label: 'SURVIVED',
-                value: _formatSurvived(result.timeSurvived),
-              ),
-            ];
+                : Colors.white,
+          ),
+          _EndStatTile(label: 'KOs', value: '${result.knockouts}'),
+          _EndStatTile(
+            label: 'SURVIVED',
+            value: _formatSurvived(result.timeSurvived),
+          ),
+        ];
 
-          case GameMode.team5v5:
-            final int goldKos = result.teamGoldKos ?? 0;
-            final int emeraldKos = result.teamEmeraldKos ?? 0;
-            accent = victory ? TeamSide.gold.color : TeamSide.emerald.color;
-            headerIcon = victory
-                ? Icons.emoji_events_rounded
-                : Icons.shield_rounded;
-            title = victory ? 'TEAM GOLD WINS!' : 'TEAM EMERALD WINS!';
-            subtitle = result.timerExpired
-                ? 'TIME UP  •  FINAL SCORE'
-                : 'FIRST TO ${gameModeConfig(GameMode.team5v5).targetTeamKos} KOs';
-            coinsDetail =
-                'Match +${result.placementCoins}  •  KOs +${result.koCoins}';
-            statTiles = [
-              _EndStatTile(
-                label: 'GOLD',
-                value: '$goldKos',
-                valueColor: TeamSide.gold.color,
-              ),
-              _EndStatTile(
-                label: 'EMERALD',
-                value: '$emeraldKos',
-                valueColor: TeamSide.emerald.color,
-              ),
-              _EndStatTile(label: 'YOUR SCORE', value: '${result.peakScore}'),
-              _EndStatTile(label: 'YOUR KOs', value: '${result.knockouts}'),
-              _EndStatTile(
-                label: 'TIME',
-                value: _formatSurvived(result.timeSurvived),
-              ),
-            ];
-        }
+      case GameMode.team5v5:
+        final int goldKos = result.teamGoldKos ?? 0;
+        final int emeraldKos = result.teamEmeraldKos ?? 0;
+        accent = victory ? TeamSide.gold.color : TeamSide.emerald.color;
+        headerIcon = victory
+            ? Icons.emoji_events_rounded
+            : Icons.shield_rounded;
+        title = victory ? 'TEAM GOLD WINS!' : 'TEAM EMERALD WINS!';
+        subtitle = result.timerExpired
+            ? 'TIME UP  •  FINAL SCORE'
+            : 'FIRST TO ${gameModeConfig(GameMode.team5v5).targetTeamKos} KOs';
+        coinsDetail =
+            'Match +${result.placementCoins}  •  KOs +${result.koCoins}';
+        statTiles = [
+          _EndStatTile(
+            label: 'GOLD',
+            value: '$goldKos',
+            valueColor: TeamSide.gold.color,
+          ),
+          _EndStatTile(
+            label: 'EMERALD',
+            value: '$emeraldKos',
+            valueColor: TeamSide.emerald.color,
+          ),
+          _EndStatTile(label: 'YOUR SCORE', value: '${result.peakScore}'),
+          _EndStatTile(label: 'YOUR KOs', value: '${result.knockouts}'),
+          _EndStatTile(
+            label: 'TIME',
+            value: _formatSurvived(result.timeSurvived),
+          ),
+        ];
+    }
 
-        return Container(
-          color: const Color(0xB0060811),
-          child: SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Container(
-                  width: 486,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  decoration: BoxDecoration(
-                    color: GameConfig.backgroundColor.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: accent, width: 2.0),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Mode badge pill at top of results card
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: modeAccent.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: modeAccent.withValues(alpha: 0.65),
-                            width: 1.1,
-                          ),
-                        ),
-                        child: Text(
-                          mode.title.toUpperCase(),
-                          style: GoogleFonts.orbitron(
-                            color: modeAccent,
-                            fontSize: 8.8,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.3,
-                          ),
-                        ),
+    final int displayedCoins = _doubleCoinsClaimed
+        ? result.totalCoinsEarned * 2
+        : result.totalCoinsEarned;
+    final String displayedDetail = _doubleCoinsClaimed
+        ? '$coinsDetail  •  2X BONUS'
+        : coinsDetail;
+    final adService = widget.game.adService;
+
+    return Container(
+      color: const Color(0xB0060811),
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Container(
+              width: 492,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              decoration: BoxDecoration(
+                color: GameConfig.backgroundColor.withValues(alpha: 0.95),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: accent, width: 2.0),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Mode badge pill at top of results card
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: modeAccent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: modeAccent.withValues(alpha: 0.65),
+                        width: 1.1,
                       ),
-                      const SizedBox(height: 8),
+                    ),
+                    child: Text(
+                      mode.title.toUpperCase(),
+                      style: GoogleFonts.orbitron(
+                        color: modeAccent,
+                        fontSize: 8.6,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.3,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
 
-                      // Title header row
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(headerIcon, color: accent, size: 30),
-                          const SizedBox(width: 10),
-                          Flexible(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                  // Title header row
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(headerIcon, color: accent, size: 28),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 2,
                               children: [
-                                Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 8,
-                                  runSpacing: 2,
-                                  children: [
-                                    Text(
-                                      title,
-                                      style: GoogleFonts.orbitron(
-                                        color: Colors.white,
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1.5,
-                                      ),
-                                    ),
-                                    if (result.isNewHighScore)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0x33FFD54F),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: const Color(0xFFFFD54F),
-                                            width: 1.1,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          'NEW BEST',
-                                          style: GoogleFonts.orbitron(
-                                            color: const Color(0xFFFFD54F),
-                                            fontSize: 8.5,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: 1.0,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
                                 Text(
-                                  subtitle,
+                                  title,
                                   style: GoogleFonts.orbitron(
-                                    color: accent,
-                                    fontSize: 9.8,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.1,
+                                    color: Colors.white,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 1.4,
                                   ),
                                 ),
+                                if (result.isNewHighScore)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x33FFD54F),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: const Color(0xFFFFD54F),
+                                        width: 1.1,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'NEW BEST',
+                                      style: GoogleFonts.orbitron(
+                                        color: const Color(0xFFFFD54F),
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.0,
+                                      ),
+                                    ),
+                                  ),
                               ],
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 11),
-
-                      // Coins earned breakdown strip
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0x1FFFD54F),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: const Color(0xFFFFD54F).withValues(alpha: 0.7),
-                            width: 1.2,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.monetization_on_rounded,
-                              color: Color(0xFFFFD54F),
-                              size: 19,
-                            ),
-                            const SizedBox(width: 6),
                             Text(
-                              '+${result.totalCoinsEarned} COINS',
+                              subtitle,
                               style: GoogleFonts.orbitron(
-                                color: const Color(0xFFFFE58A),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.0,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Flexible(
-                              child: Text(
-                                coinsDetail,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.orbitron(
-                                  color: Colors.white70,
-                                  fontSize: 9.2,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                                color: accent,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.1,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 11),
+                    ],
+                  ),
+                  const SizedBox(height: 9),
 
-                      // Mode-specific stat tiles (never shows raw orb count).
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: statTiles,
+                  // Coins earned breakdown strip
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x1FFFD54F),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFFFD54F).withValues(alpha: 0.72),
+                        width: 1.2,
                       ),
-                      const SizedBox(height: 13),
-
-                      // Action buttons: MAIN MENU & PLAY AGAIN
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 42,
-                              child: OutlinedButton.icon(
-                                onPressed: game.returnToMenu,
-                                icon: const Icon(Icons.home_rounded, size: 17),
-                                label: Text(
-                                  'MAIN MENU',
-                                  style: GoogleFonts.orbitron(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 1.2,
-                                  ),
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.white,
-                                  side: BorderSide(
-                                    color: Colors.white.withValues(alpha: 0.4),
-                                    width: 1.4,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                ),
-                              ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          Icons.monetization_on_rounded,
+                          color: Color(0xFFFFD54F),
+                          size: 18,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '+$displayedCoins COINS',
+                          style: GoogleFonts.orbitron(
+                            color: const Color(0xFFFFE58A),
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(
+                            displayedDetail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.orbitron(
+                              color: Colors.white70,
+                              fontSize: 8.8,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: SizedBox(
-                              height: 42,
-                              child: ElevatedButton.icon(
-                                onPressed: game.restartMatch,
-                                icon: const Icon(Icons.replay_rounded, size: 18),
-                                label: Text(
-                                  'PLAY AGAIN',
-                                  style: GoogleFonts.orbitron(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 1.2,
-                                  ),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: victory
-                                      ? const Color(0xFFFFD54F)
-                                      : GameConfig.neonCyan,
-                                  foregroundColor: GameConfig.voidColor,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  elevation: 0,
-                                ),
-                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 9),
+
+                  // Mode-specific stat tiles (never shows raw orb count).
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: statTiles,
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Optional rewarded 2x coins button / claimed badge.
+                  if (result.totalCoinsEarned > 0 && _doubleCoinsClaimed) ...[
+                    Container(
+                      width: double.infinity,
+                      height: 36,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0x2200E676),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: const Color(0xFF00E676),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            color: Color(0xFF00E676),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '2X CLAIMED!',
+                            style: GoogleFonts.orbitron(
+                              color: const Color(0xFF69F0AE),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.1,
                             ),
                           ),
                         ],
                       ),
+                    ),
+                    const SizedBox(height: 8),
+                  ] else if (result.totalCoinsEarned > 0 &&
+                      adService != null) ...[
+                    ValueListenableBuilder<bool>(
+                      valueListenable: adService.rewardedReadyNotifier,
+                      builder: (context, ready, _) {
+                        if (!ready && !_isClaimingDouble) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: SizedBox(
+                            width: double.infinity,
+                            height: 38,
+                            child: ElevatedButton.icon(
+                              onPressed: (_isClaimingDouble || _isLeaving)
+                                  ? null
+                                  : _onClaimDoubleCoins,
+                              icon: const Icon(
+                                Icons.play_circle_filled_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _isClaimingDouble
+                                    ? 'LOADING AD...'
+                                    : 'WATCH AD • +${result.totalCoinsEarned} COINS (2X)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.orbitron(
+                                  fontSize: 10.2,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFFFD54F),
+                                foregroundColor: GameConfig.voidColor,
+                                disabledBackgroundColor: const Color(
+                                  0xFFFFD54F,
+                                ).withValues(alpha: 0.5),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                elevation: 0,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+
+                  // Action buttons: MAIN MENU & PLAY AGAIN
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: OutlinedButton.icon(
+                            onPressed: _isLeaving ? null : _onMainMenu,
+                            icon: const Icon(Icons.home_rounded, size: 17),
+                            label: Text(
+                              'MAIN MENU',
+                              style: GoogleFonts.orbitron(
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.1,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.4),
+                                width: 1.4,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: ElevatedButton.icon(
+                            onPressed: _isLeaving ? null : _onPlayAgain,
+                            icon: const Icon(Icons.replay_rounded, size: 18),
+                            label: Text(
+                              'PLAY AGAIN',
+                              style: GoogleFonts.orbitron(
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.1,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: victory
+                                  ? const Color(0xFFFFD54F)
+                                  : GameConfig.neonCyan,
+                              foregroundColor: GameConfig.voidColor,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              elevation: 0,
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
-                ),
+                ],
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

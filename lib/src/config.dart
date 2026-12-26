@@ -146,10 +146,18 @@ abstract final class GameConfig {
   static const String matchHudOverlayId = 'match_hud';
   static const String pauseOverlayId = 'pause';
   static const String matchEndOverlayId = 'match_end';
+  static const String reviveOverlayId = 'revive';
   static const String helpOverlayId = 'help';
   static const String settingsOverlayId = 'settings';
   static const String shopOverlayId = 'shop';
   static const String storeOverlayId = 'store';
+
+  // Rewarded revive tuning (Milestone 5B)
+  static const int reviveBrMaxRemaining = 5;
+  static const int reviveSurvivalMinWave = 2;
+  static const int reviveStartingOrbs = 6;
+  static const double reviveImmunityDuration = 2.5;
+  static const double reviveCountdownSeconds = 5.0;
 
   // Economy & progression (Milestone 4A)
   static const int coinsPerKo = 15;

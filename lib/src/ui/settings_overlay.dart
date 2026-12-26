@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
 import '../orbit_clash_game.dart';
+import '../services/cloud_sync_service.dart';
 import 'skin_preview.dart';
 
 /// Compact landscape Settings overlay with editable Player Name, gameplay
@@ -20,6 +21,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
   late final TextEditingController _nameController;
   bool _confirmingReset = false;
   bool _justReset = false;
+  bool _confirmingDeleteCloud = false;
 
   @override
   void initState() {
@@ -63,9 +65,26 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
     });
   }
 
+  Future<void> _handleDeleteCloudTap() async {
+    final cloud = widget.game.cloudSync;
+    if (cloud == null || !cloud.isSignedIn || cloud.isSyncing) return;
+    widget.game.playUiTap();
+    if (!_confirmingDeleteCloud) {
+      setState(() => _confirmingDeleteCloud = true);
+      return;
+    }
+    await cloud.deleteCloudAccount();
+    if (!mounted) return;
+    setState(() => _confirmingDeleteCloud = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final storage = widget.game.storage;
+    final cloud = widget.game.cloudSync;
+    final Listenable listenable = cloud != null
+        ? Listenable.merge([storage, cloud])
+        : storage;
 
     return NeonModalShell(
       title: 'SETTINGS',
@@ -78,11 +97,11 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
         widget.game.closeSettings();
       },
       child: ListenableBuilder(
-        listenable: storage,
+        listenable: listenable,
         builder: (context, _) {
           final difficulty = botDifficultyByLevel(storage.botDifficulty);
           return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -398,10 +417,11 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
 
                 const SizedBox(width: 16),
 
-                // Right column: 4 switches
+                // Right column: 4 switches + Cloud Save card
                 Expanded(
                   flex: 6,
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _SettingSwitchRow(
                         icon: Icons.volume_up_rounded,
@@ -414,7 +434,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           if (v) widget.game.audio.playUiTap();
                         },
                       ),
-                      const SizedBox(height: 7),
+                      const SizedBox(height: 5),
                       _SettingSwitchRow(
                         icon: Icons.vibration_rounded,
                         label: 'Screen Shake',
@@ -426,7 +446,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           storage.setScreenShakeEnabled(v);
                         },
                       ),
-                      const SizedBox(height: 7),
+                      const SizedBox(height: 5),
                       _SettingSwitchRow(
                         icon: Icons.touch_app_rounded,
                         label: 'Haptic Feedback',
@@ -439,7 +459,7 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           if (v) widget.game.playUiTap();
                         },
                       ),
-                      const SizedBox(height: 7),
+                      const SizedBox(height: 5),
                       _SettingSwitchRow(
                         icon: Icons.swap_horiz_rounded,
                         label: 'Left-Handed Controls',
@@ -451,6 +471,31 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
                           storage.setLeftHandedMode(v);
                         },
                       ),
+                      if (cloud != null) ...[
+                        const SizedBox(height: 6),
+                        _CloudSaveCard(
+                          cloud: cloud,
+                          confirmingDelete: _confirmingDeleteCloud,
+                          onSignIn: () {
+                            widget.game.playUiTap();
+                            cloud.signInWithGoogle();
+                          },
+                          onSyncNow: () {
+                            widget.game.playUiTap();
+                            cloud.syncNow(immediate: true);
+                          },
+                          onSignOut: () {
+                            widget.game.playUiTap();
+                            setState(() => _confirmingDeleteCloud = false);
+                            cloud.signOut();
+                          },
+                          onDeleteTap: _handleDeleteCloudTap,
+                          onCancelDelete: () {
+                            widget.game.playUiTap();
+                            setState(() => _confirmingDeleteCloud = false);
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -483,7 +528,7 @@ class _SettingSwitchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.04),
         borderRadius: BorderRadius.circular(11),
@@ -533,6 +578,299 @@ class _SettingSwitchRow extends StatelessWidget {
               onChanged: onChanged,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CloudSaveCard extends StatelessWidget {
+  const _CloudSaveCard({
+    required this.cloud,
+    required this.confirmingDelete,
+    required this.onSignIn,
+    required this.onSyncNow,
+    required this.onSignOut,
+    required this.onDeleteTap,
+    required this.onCancelDelete,
+  });
+
+  final CloudSyncService cloud;
+  final bool confirmingDelete;
+  final VoidCallback onSignIn;
+  final VoidCallback onSyncNow;
+  final VoidCallback onSignOut;
+  final VoidCallback onDeleteTap;
+  final VoidCallback onCancelDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool signedIn = cloud.isSignedIn;
+    final bool available = cloud.isAvailable;
+    final bool syncing = cloud.isSyncing;
+    final String? error = cloud.lastSyncError;
+
+    final Color borderAccent = !available
+        ? Colors.white24
+        : (error != null
+              ? const Color(0xFFFFB74D)
+              : (signedIn ? GameConfig.neonCyan : Colors.white24));
+
+    final String badgeText = syncing
+        ? 'SYNCING...'
+        : (!available
+              ? 'OFFLINE'
+              : (error != null
+                    ? 'RETRY'
+                    : (signedIn
+                          ? (cloud.hasSynced ? 'SYNCED' : 'LINKED')
+                          : 'GUEST')));
+
+    final Color badgeColor = syncing
+        ? GameConfig.neonCyan
+        : (!available
+              ? Colors.white54
+              : (error != null
+                    ? const Color(0xFFFFB74D)
+                    : (signedIn ? const Color(0xFF00E676) : Colors.white54)));
+
+    final String accountLabel =
+        (cloud.userEmail != null && cloud.userEmail!.isNotEmpty)
+        ? cloud.userEmail!
+        : ((cloud.userDisplayName != null && cloud.userDisplayName!.isNotEmpty)
+              ? cloud.userDisplayName!
+              : 'Google Account');
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: borderAccent.withValues(alpha: signedIn ? 0.55 : 0.45),
+          width: 1.1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                signedIn
+                    ? Icons.cloud_done_rounded
+                    : (available
+                          ? Icons.cloud_outlined
+                          : Icons.cloud_off_rounded),
+                color: badgeColor,
+                size: 15,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'CLOUD SAVE',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.orbitron(
+                    color: Colors.white,
+                    fontSize: 9.0,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.9,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(
+                    color: badgeColor.withValues(alpha: 0.7),
+                    width: 0.9,
+                  ),
+                ),
+                child: Text(
+                  badgeText,
+                  style: GoogleFonts.orbitron(
+                    color: badgeColor,
+                    fontSize: 7.4,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if (!signedIn) ...[
+            Text(
+              error ?? 'Back up coins, upgrades & skins',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: error != null ? const Color(0xFFFFB74D) : Colors.white54,
+                fontSize: 9.6,
+              ),
+            ),
+            const SizedBox(height: 5),
+            SizedBox(
+              height: 28,
+              child: ElevatedButton.icon(
+                onPressed: (available && !syncing) ? onSignIn : null,
+                icon: syncing
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: GameConfig.voidColor,
+                        ),
+                      )
+                    : const Icon(Icons.login_rounded, size: 13),
+                label: Text(
+                  available ? 'Sign in with Google' : 'Cloud Unavailable',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.orbitron(
+                    fontSize: 8.4,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: GameConfig.neonCyan,
+                  foregroundColor: GameConfig.voidColor,
+                  disabledBackgroundColor: Colors.white12,
+                  disabledForegroundColor: Colors.white38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  elevation: 0,
+                ),
+              ),
+            ),
+          ] else ...[
+            Text(
+              error ?? accountLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: error != null ? const Color(0xFFFFB74D) : Colors.white70,
+                fontSize: 9.6,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 26,
+                    child: OutlinedButton(
+                      onPressed: syncing ? null : onSyncNow,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: GameConfig.neonCyan,
+                        side: BorderSide(
+                          color: GameConfig.neonCyan
+                              .withValues(alpha: syncing ? 0.35 : 0.8),
+                          width: 1.1,
+                        ),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        syncing ? 'SYNCING' : 'SYNC',
+                        style: GoogleFonts.orbitron(
+                          fontSize: 8.2,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: SizedBox(
+                    height: 26,
+                    child: OutlinedButton(
+                      onPressed: syncing ? null : onSignOut,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        side: const BorderSide(
+                          color: Colors.white24,
+                          width: 1.1,
+                        ),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        'SIGN OUT',
+                        style: GoogleFonts.orbitron(
+                          fontSize: 8.2,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (confirmingDelete) ...[
+                  GestureDetector(
+                    onTap: onCancelDelete,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        'CANCEL',
+                        style: GoogleFonts.orbitron(
+                          color: Colors.white60,
+                          fontSize: 7.4,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                GestureDetector(
+                  onTap: syncing ? null : onDeleteTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      confirmingDelete
+                          ? 'CONFIRM DELETE CLOUD DATA'
+                          : 'DELETE CLOUD DATA',
+                      style: GoogleFonts.orbitron(
+                        color: GameConfig.zoneEdgeColor
+                            .withValues(alpha: syncing ? 0.4 : 0.92),
+                        fontSize: 7.4,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "809392491216",
+    "project_id": "orbit-clash-fa052",
+    "storage_bucket": "orbit-clash-fa052.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:809392491216:android:4a5bc208a6cb0f3297ecd5",
+        "android_client_info": {
+          "package_name": "com.loomgames.orbit_clash"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBuPeo5qZt3YpX-QLTNOYd8kGvnTXczQgs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

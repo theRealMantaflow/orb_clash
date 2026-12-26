@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -40,6 +42,9 @@ class StorageService extends ChangeNotifier {
   static const String _kUnlockedSkins = 'unlocked_skins';
   static const String _kEquippedSkin = 'equipped_skin';
 
+  static const String _kSupporterUnlocked = 'supporter_unlocked';
+  static const String _kSupporterTiers = 'supporter_tiers';
+
   static const String _kPlayerName = 'setting_player_name';
   static const String _kSfxEnabled = 'setting_sfx_enabled';
   static const String _kScreenShakeEnabled = 'setting_screen_shake_enabled';
@@ -69,6 +74,13 @@ class StorageService extends ChangeNotifier {
 
   final Set<String> _unlockedSkins = {defaultSkinId};
   String _equippedSkin = defaultSkinId;
+
+  bool _isSupporter = false;
+  final Set<String> _supporterTiers = <String>{};
+
+  /// Optional callback invoked after cloud-relevant local progress mutates
+  /// (never invoked by [mergeCloudSnapshot] to prevent sync loops).
+  VoidCallback? onSyncableChange;
 
   String _playerName = defaultPlayerName;
   bool _sfxEnabled = true;
@@ -125,6 +137,21 @@ class StorageService extends ChangeNotifier {
     _equippedSkin = _unlockedSkins.contains(savedEquipped)
         ? savedEquipped
         : defaultSkinId;
+
+    _isSupporter = _prefs.getBool(_kSupporterUnlocked) ?? false;
+    final savedTiers = _prefs.getStringList(_kSupporterTiers);
+    _supporterTiers.clear();
+    if (savedTiers != null) {
+      for (final tier in savedTiers) {
+        final trimmed = tier.trim();
+        if (trimmed.isNotEmpty) {
+          _supporterTiers.add(trimmed);
+        }
+      }
+    }
+    if (_supporterTiers.isNotEmpty) {
+      _isSupporter = true;
+    }
 
     final rawName = (_prefs.getString(_kPlayerName) ?? defaultPlayerName).trim();
     _playerName = _sanitizeName(rawName);
@@ -194,6 +221,31 @@ class StorageService extends ChangeNotifier {
   String get equippedSkin => _equippedSkin;
   bool isSkinUnlocked(String skinId) => _unlockedSkins.contains(skinId);
 
+  // --- Supporter Getters & Setter ---
+  bool get isSupporter => _isSupporter;
+  Set<String> get supporterTiers => Set<String>.unmodifiable(_supporterTiers);
+
+  Future<void> markSupporter({String? tierId}) async {
+    bool changed = false;
+    final List<Future<bool>> writes = [];
+    if (!_isSupporter) {
+      _isSupporter = true;
+      writes.add(_prefs.setBool(_kSupporterUnlocked, true));
+      changed = true;
+    }
+    final trimmedTier = tierId?.trim();
+    if (trimmedTier != null &&
+        trimmedTier.isNotEmpty &&
+        _supporterTiers.add(trimmedTier)) {
+      writes.add(_prefs.setStringList(_kSupporterTiers, _supporterTiers.toList()));
+      changed = true;
+    }
+    if (!changed) return;
+    await Future.wait(writes);
+    notifyListeners();
+    onSyncableChange?.call();
+  }
+
   // --- Settings Getters ---
   String get playerName => _playerName;
   bool get sfxEnabled => _sfxEnabled;
@@ -204,6 +256,16 @@ class StorageService extends ChangeNotifier {
   double get botDifficultyNormalized => _botDifficulty / 4.0;
 
   // --- Match Result Persistence ---
+  /// Awards bonus coins (e.g., rewarded 2x match coins) and notifies listeners
+  /// and cloud sync.
+  Future<void> addBonusCoins(int amount) async {
+    if (amount <= 0) return;
+    _coins = (_coins + amount).clamp(0, 99999999);
+    await _prefs.setInt(_kCoins, _coins);
+    notifyListeners();
+    onSyncableChange?.call();
+  }
+
   Future<({bool isNewHighScore, bool isNewBestRank})> recordMatchResult({
     GameMode mode = GameMode.battleRoyale,
     required int peakScore,
@@ -266,6 +328,7 @@ class StorageService extends ChangeNotifier {
 
     await Future.wait(writes);
     notifyListeners();
+    onSyncableChange?.call();
     return (isNewHighScore: isNewHighScore, isNewBestRank: isNewBestRank);
   }
 
@@ -288,6 +351,7 @@ class StorageService extends ChangeNotifier {
     }
     await _prefs.setInt(_kCoins, _coins);
     notifyListeners();
+    onSyncableChange?.call();
     return true;
   }
 
@@ -307,6 +371,7 @@ class StorageService extends ChangeNotifier {
       _prefs.setString(_kEquippedSkin, _equippedSkin),
     ]);
     notifyListeners();
+    onSyncableChange?.call();
     return true;
   }
 
@@ -315,6 +380,7 @@ class StorageService extends ChangeNotifier {
     _equippedSkin = skinId;
     await _prefs.setString(_kEquippedSkin, _equippedSkin);
     notifyListeners();
+    onSyncableChange?.call();
   }
 
   // --- Settings ---
@@ -324,6 +390,7 @@ class StorageService extends ChangeNotifier {
     _playerName = sanitized;
     await _prefs.setString(_kPlayerName, _playerName);
     notifyListeners();
+    onSyncableChange?.call();
   }
 
   Future<void> setSfxEnabled(bool value) async {
@@ -402,5 +469,156 @@ class StorageService extends ChangeNotifier {
       _prefs.setString(_kEquippedSkin, _equippedSkin),
     ]);
     notifyListeners();
+  }
+
+  // --- Cloud Save Snapshot & Non-Destructive Merge ---
+  Map<String, dynamic> exportCloudSnapshot() {
+    return <String, dynamic>{
+      'coins': _coins,
+      'highScore': _highScore,
+      'bestRank': _bestRank,
+      'matchesPlayed': _matchesPlayed,
+      'survivalHighScore': _survivalHighScore,
+      'survivalBestTime': _survivalBestTime,
+      'survivalBestWave': _survivalBestWave,
+      'team5v5Wins': _team5v5Wins,
+      'team5v5HighScore': _team5v5HighScore,
+      'startingOrbsLevel': _startingOrbsLevel,
+      'spinSpeedLevel': _spinSpeedLevel,
+      'magnetRadiusLevel': _magnetRadiusLevel,
+      'unlockedSkins': _unlockedSkins.toList(),
+      'equippedSkin': _equippedSkin,
+      'isSupporter': _isSupporter,
+      'supporterTiers': _supporterTiers.toList(),
+      'playerName': _playerName,
+      'updatedAt': DateTime.now().toUtc().millisecondsSinceEpoch,
+    };
+  }
+
+  /// Non-destructively merges a remote cloud snapshot into local progress,
+  /// persists all fields back to [SharedPreferences], and notifies listeners.
+  Future<void> mergeCloudSnapshot(Map<String, dynamic> cloud) async {
+    _coins = math.max(_coins, _readInt(cloud['coins']).clamp(0, 99999999));
+    _highScore =
+        math.max(_highScore, _readInt(cloud['highScore']).clamp(0, 99999999));
+    _matchesPlayed = math.max(
+      _matchesPlayed,
+      _readInt(cloud['matchesPlayed']).clamp(0, 99999999),
+    );
+
+    final int cloudBestRank =
+        _readInt(cloud['bestRank']).clamp(0, GameConfig.totalCompetitors);
+    if (cloudBestRank > 0 && (_bestRank == 0 || cloudBestRank < _bestRank)) {
+      _bestRank = cloudBestRank;
+    }
+
+    _survivalHighScore = math.max(
+      _survivalHighScore,
+      _readInt(cloud['survivalHighScore']).clamp(0, 99999999),
+    );
+    _survivalBestTime = math.max(
+      _survivalBestTime,
+      _readDouble(cloud['survivalBestTime']).clamp(0.0, 9999999.0),
+    );
+    _survivalBestWave = math.max(
+      _survivalBestWave,
+      _readInt(cloud['survivalBestWave']).clamp(0, 999999),
+    );
+    _team5v5Wins = math.max(
+      _team5v5Wins,
+      _readInt(cloud['team5v5Wins']).clamp(0, 99999999),
+    );
+    _team5v5HighScore = math.max(
+      _team5v5HighScore,
+      _readInt(cloud['team5v5HighScore']).clamp(0, 99999999),
+    );
+
+    _startingOrbsLevel = math.max(
+      _startingOrbsLevel,
+      _readInt(cloud['startingOrbsLevel'])
+          .clamp(0, GameConfig.maxUpgradeLevel),
+    );
+    _spinSpeedLevel = math.max(
+      _spinSpeedLevel,
+      _readInt(cloud['spinSpeedLevel']).clamp(0, GameConfig.maxUpgradeLevel),
+    );
+    _magnetRadiusLevel = math.max(
+      _magnetRadiusLevel,
+      _readInt(cloud['magnetRadiusLevel'])
+          .clamp(0, GameConfig.maxUpgradeLevel),
+    );
+
+    final rawSkins = cloud['unlockedSkins'];
+    if (rawSkins is List) {
+      for (final item in rawSkins) {
+        if (item is String && kCoreSkins.any((s) => s.id == item)) {
+          _unlockedSkins.add(item);
+        }
+      }
+    }
+
+    final rawEquipped = cloud['equippedSkin'];
+    if (_equippedSkin == defaultSkinId &&
+        rawEquipped is String &&
+        _unlockedSkins.contains(rawEquipped)) {
+      _equippedSkin = rawEquipped;
+    } else if (!_unlockedSkins.contains(_equippedSkin)) {
+      _equippedSkin = defaultSkinId;
+    }
+
+    final rawTiers = cloud['supporterTiers'];
+    if (rawTiers is List) {
+      for (final item in rawTiers) {
+        if (item is String) {
+          final trimmed = item.trim();
+          if (trimmed.isNotEmpty) {
+            _supporterTiers.add(trimmed);
+          }
+        }
+      }
+    }
+    _isSupporter =
+        _isSupporter || (cloud['isSupporter'] == true) || _supporterTiers.isNotEmpty;
+
+    final rawName = cloud['playerName'];
+    if (_playerName == defaultPlayerName && rawName is String) {
+      final sanitized = _sanitizeName(rawName);
+      if (sanitized != defaultPlayerName) {
+        _playerName = sanitized;
+      }
+    }
+
+    await Future.wait([
+      _prefs.setInt(_kCoins, _coins),
+      _prefs.setInt(_kHighScore, _highScore),
+      _prefs.setInt(_kBestRank, _bestRank),
+      _prefs.setInt(_kMatchesPlayed, _matchesPlayed),
+      _prefs.setInt(_kSurvivalHighScore, _survivalHighScore),
+      _prefs.setDouble(_kSurvivalBestTime, _survivalBestTime),
+      _prefs.setInt(_kSurvivalBestWave, _survivalBestWave),
+      _prefs.setInt(_kTeam5v5Wins, _team5v5Wins),
+      _prefs.setInt(_kTeam5v5HighScore, _team5v5HighScore),
+      _prefs.setInt(_kStartingOrbsLevel, _startingOrbsLevel),
+      _prefs.setInt(_kSpinSpeedLevel, _spinSpeedLevel),
+      _prefs.setInt(_kMagnetRadiusLevel, _magnetRadiusLevel),
+      _prefs.setStringList(_kUnlockedSkins, _unlockedSkins.toList()),
+      _prefs.setString(_kEquippedSkin, _equippedSkin),
+      _prefs.setBool(_kSupporterUnlocked, _isSupporter),
+      _prefs.setStringList(_kSupporterTiers, _supporterTiers.toList()),
+      _prefs.setString(_kPlayerName, _playerName),
+    ]);
+    notifyListeners();
+  }
+
+  static int _readInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return 0;
+  }
+
+  static double _readDouble(dynamic value) {
+    if (value is double) return value;
+    if (value is num) return value.toDouble();
+    return 0.0;
   }
 }

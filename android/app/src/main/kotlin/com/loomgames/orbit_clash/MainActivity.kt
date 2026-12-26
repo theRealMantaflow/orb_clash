@@ -102,6 +102,14 @@ class MainActivity : FlutterActivity() {
                 handler.post { vibratePatternOnBackground(pattern, intensities) }
             }
 
+            "pauseAudio" -> {
+                handler.post { pauseSoundPoolOnBackground() }
+            }
+
+            "resumeAudio" -> {
+                handler.post { resumeSoundPoolOnBackground() }
+            }
+
             "disposeAudio" -> {
                 handler.post { releaseSoundPoolOnBackground() }
             }
@@ -160,6 +168,26 @@ class MainActivity : FlutterActivity() {
         } catch (t: Throwable) {
             if (isDebuggable) {
                 Log.w(TAG, "SoundPool play failed for $id: ${t.message}")
+            }
+        }
+    }
+
+    private fun pauseSoundPoolOnBackground() {
+        try {
+            soundPool?.autoPause()
+        } catch (t: Throwable) {
+            if (isDebuggable) {
+                Log.w(TAG, "SoundPool autoPause failed: ${t.message}")
+            }
+        }
+    }
+
+    private fun resumeSoundPoolOnBackground() {
+        try {
+            soundPool?.autoResume()
+        } catch (t: Throwable) {
+            if (isDebuggable) {
+                Log.w(TAG, "SoundPool autoResume failed: ${t.message}")
             }
         }
     }

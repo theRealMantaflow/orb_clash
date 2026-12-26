@@ -15,15 +15,33 @@ import 'components/particle_effects.dart';
 import 'components/shotgun_projectile.dart';
 import 'config.dart';
 import 'game_mode.dart';
+import 'services/ad_service.dart';
 import 'services/audio_service.dart';
+import 'services/cloud_sync_service.dart';
 import 'services/haptic_service.dart';
 import 'services/storage_service.dart';
 
 /// Top-level app/game state machine (matches AGENTS.md spec).
 enum GameState { menu, playing, paused, results }
 
-/// Internal sub-phase used during active match ending delay.
-enum MatchPhase { playing, ending, finished }
+/// Internal sub-phase used during active match ending delay or revive offer.
+enum MatchPhase { playing, revivePrompt, ending, finished }
+
+class _ReviveSnapshot {
+  const _ReviveSnapshot({
+    required this.finalRank,
+    required this.peakScore,
+    required this.knockouts,
+    required this.timeSurvived,
+    this.waveReached,
+  });
+
+  final int finalRank;
+  final int peakScore;
+  final int knockouts;
+  final double timeSurvived;
+  final int? waveReached;
+}
 
 /// Snapshot of a single row in the Top-5 live leaderboard.
 class LeaderboardEntry {
@@ -114,6 +132,8 @@ class OrbitClashGame extends FlameGame {
     required this.storage,
     required this.audio,
     required this.haptics,
+    this.cloudSync,
+    this.adService,
   }) : _activeMode = storage.selectedMode,
        activeModeNotifier = ValueNotifier<GameMode>(storage.selectedMode),
        super(
@@ -126,6 +146,8 @@ class OrbitClashGame extends FlameGame {
   final StorageService storage;
   final AudioService audio;
   final HapticService haptics;
+  final CloudSyncService? cloudSync;
+  final AdService? adService;
   final math.Random _rng = math.Random();
 
   GameMode _activeMode;
@@ -154,6 +176,9 @@ class OrbitClashGame extends FlameGame {
   double _matchTimeRemaining = GameConfig.matchDuration;
   double _matchEndDelayTimer = 0.0;
   MatchResult? _pendingResult;
+  bool _reviveUsedThisMatch = false;
+  bool _matchCompletedRecorded = false;
+  _ReviveSnapshot? _reviveSnapshot;
 
   // Survival mode runtime state.
   double _survivalElapsed = 0.0;
@@ -383,6 +408,9 @@ class OrbitClashGame extends FlameGame {
     _dangerZone?.isActive = false;
     _dangerZone?.reset();
     _pendingResult = null;
+    _reviveUsedThisMatch = false;
+    _matchCompletedRecorded = false;
+    _reviveSnapshot = null;
     killFeedNotifier.value = null;
     matchResultNotifier.value = null;
     shotgunHeldNotifier.value = false;
@@ -441,6 +469,9 @@ class OrbitClashGame extends FlameGame {
     _matchTimeRemaining = cfg.matchDuration;
     _matchEndDelayTimer = 0.0;
     _pendingResult = null;
+    _reviveUsedThisMatch = false;
+    _matchCompletedRecorded = false;
+    _reviveSnapshot = null;
     _replenishTimer = 0.0;
     _leaderboardTimer = 0.0;
     _killFeedTimer = 0.0;
@@ -774,6 +805,7 @@ class OrbitClashGame extends FlameGame {
 
     _activeMode = storage.selectedMode;
     activeModeNotifier.value = _activeMode;
+    adService?.onMatchStarted();
     _setupMatchEntities();
     _gameState = GameState.playing;
     gameStateNotifier.value = GameState.playing;
@@ -787,6 +819,7 @@ class OrbitClashGame extends FlameGame {
     overlays.remove(GameConfig.mainMenuOverlayId);
     overlays.remove(GameConfig.pauseOverlayId);
     overlays.remove(GameConfig.matchEndOverlayId);
+    overlays.remove(GameConfig.reviveOverlayId);
     overlays.remove(GameConfig.helpOverlayId);
     overlays.remove(GameConfig.settingsOverlayId);
     overlays.remove(GameConfig.shopOverlayId);
@@ -842,6 +875,7 @@ class OrbitClashGame extends FlameGame {
     overlays.remove(GameConfig.matchHudOverlayId);
     overlays.remove(GameConfig.pauseOverlayId);
     overlays.remove(GameConfig.matchEndOverlayId);
+    overlays.remove(GameConfig.reviveOverlayId);
     overlays.remove(GameConfig.helpOverlayId);
     overlays.remove(GameConfig.settingsOverlayId);
     overlays.remove(GameConfig.shopOverlayId);
@@ -950,6 +984,10 @@ class OrbitClashGame extends FlameGame {
       return;
     }
 
+    if (_phase == MatchPhase.revivePrompt) {
+      return;
+    }
+
     if (_phase == MatchPhase.ending) {
       _matchEndDelayTimer -= dt;
       _applyCameraShake(dt);
@@ -958,6 +996,7 @@ class OrbitClashGame extends FlameGame {
         _gameState = GameState.results;
         gameStateNotifier.value = GameState.results;
         matchResultNotifier.value = _pendingResult;
+        _recordCompletedMatchOnce();
         overlays.remove(GameConfig.controlsOverlayId);
         overlays.add(GameConfig.matchEndOverlayId);
       }
@@ -1356,27 +1395,37 @@ class OrbitClashGame extends FlameGame {
     required bool isVictory,
     required bool wonByLastStanding,
     required bool timerExpired,
+    int? overridePeakScore,
+    int? overrideKnockouts,
+    double? overrideTimeSurvived,
+    int? overrideWaveReached,
   }) {
-    if (_activeMode == GameMode.survival) {
+    if (_activeMode == GameMode.survival && overridePeakScore == null) {
       _syncSurvivalScoreBonuses();
     }
-    player.syncPeakScore();
+    if (overridePeakScore == null) {
+      player.syncPeakScore();
+    }
 
-    final double timeSurvived = switch (_activeMode) {
-      GameMode.battleRoyale => player.survivalTime,
-      GameMode.survival => _survivalElapsed,
-      GameMode.team5v5 =>
-        (gameModeConfig(GameMode.team5v5).matchDuration - _matchTimeRemaining)
-            .clamp(0.0, gameModeConfig(GameMode.team5v5).matchDuration),
-    };
+    final int peakScore = overridePeakScore ?? player.peakScore;
+    final int knockouts = overrideKnockouts ?? player.knockouts;
+
+    final double timeSurvived = overrideTimeSurvived ??
+        switch (_activeMode) {
+          GameMode.battleRoyale => player.survivalTime,
+          GameMode.survival => _survivalElapsed,
+          GameMode.team5v5 =>
+            (gameModeConfig(GameMode.team5v5).matchDuration - _matchTimeRemaining)
+                .clamp(0.0, gameModeConfig(GameMode.team5v5).matchDuration),
+        };
 
     final int prevHighScore = switch (_activeMode) {
       GameMode.battleRoyale => storage.highScore,
       GameMode.survival => storage.survivalHighScore,
       GameMode.team5v5 => storage.team5v5HighScore,
     };
-    final bool isNewBest = player.peakScore > prevHighScore;
-    final int updatedHighScore = isNewBest ? player.peakScore : prevHighScore;
+    final bool isNewBest = peakScore > prevHighScore;
+    final int updatedHighScore = isNewBest ? peakScore : prevHighScore;
 
     final int prevBestRank =
         _activeMode == GameMode.battleRoyale ? storage.bestRank : 0;
@@ -1391,18 +1440,19 @@ class OrbitClashGame extends FlameGame {
     switch (_activeMode) {
       case GameMode.battleRoyale:
         placementCoins = GameConfig.placementCoinReward(finalRank);
-        koCoins = player.knockouts * GameConfig.coinsPerKo;
+        koCoins = knockouts * GameConfig.coinsPerKo;
       case GameMode.survival:
         placementCoins = (timeSurvived ~/ 2).clamp(10, 200);
-        koCoins = player.knockouts * 15;
+        koCoins = knockouts * 15;
       case GameMode.team5v5:
         placementCoins = isVictory ? 90 : 30;
-        koCoins = player.knockouts * 12;
+        koCoins = knockouts * 12;
     }
     final int totalCoinsEarned = placementCoins + koCoins;
 
-    final int? waveReached =
-        _activeMode == GameMode.survival ? _survivalWave : null;
+    final int? waveReached = _activeMode == GameMode.survival
+        ? (overrideWaveReached ?? _survivalWave)
+        : null;
     final int? goldKos =
         _activeMode == GameMode.team5v5 ? _teamGoldKos : null;
     final int? emeraldKos =
@@ -1411,7 +1461,7 @@ class OrbitClashGame extends FlameGame {
     unawaited(
       storage.recordMatchResult(
         mode: _activeMode,
-        peakScore: player.peakScore,
+        peakScore: peakScore,
         finalRank: finalRank,
         coinsEarned: totalCoinsEarned,
         waveReached: waveReached,
@@ -1425,12 +1475,12 @@ class OrbitClashGame extends FlameGame {
       wonByLastStanding: wonByLastStanding,
       timerExpired: timerExpired,
       finalRank: finalRank,
-      peakScore: player.peakScore,
+      peakScore: peakScore,
       highScore: updatedHighScore,
       isNewHighScore: isNewBest,
       bestRank: updatedBestRank,
       isNewBestRank: isNewBestRank,
-      knockouts: player.knockouts,
+      knockouts: knockouts,
       timeSurvived: timeSurvived,
       placementCoins: placementCoins,
       koCoins: koCoins,
@@ -1440,6 +1490,200 @@ class OrbitClashGame extends FlameGame {
       teamGoldKos: goldKos,
       teamEmeraldKos: emeraldKos,
     );
+  }
+
+  void _recordCompletedMatchOnce() {
+    if (_matchCompletedRecorded) return;
+    _matchCompletedRecorded = true;
+    adService?.recordMatchCompleted();
+  }
+
+  Vector2 _pickRevivePosition() {
+    final zone = _dangerZone;
+    if (zone == null || !zone.isActive) {
+      return Vector2(GameConfig.arenaCenterX, GameConfig.arenaCenterY);
+    }
+
+    final double maxR = math.max(0.0, zone.currentRadius - 75.0);
+    Vector2 bestPos = Vector2(GameConfig.arenaCenterX, GameConfig.arenaCenterY);
+    double bestMinDistSq = _nearestEnemyDistSq(bestPos.x, bestPos.y);
+
+    if (maxR > 60.0) {
+      final double sampleR = maxR * 0.45;
+      for (int i = 0; i < 8; i++) {
+        final double angle = (math.pi * 2.0 * i) / 8.0;
+        final double cx = (GameConfig.arenaCenterX + math.cos(angle) * sampleR)
+            .clamp(120.0, GameConfig.arenaWidth - 120.0);
+        final double cy = (GameConfig.arenaCenterY + math.sin(angle) * sampleR)
+            .clamp(120.0, GameConfig.arenaHeight - 120.0);
+        final double distSq = _nearestEnemyDistSq(cx, cy);
+        if (distSq > bestMinDistSq) {
+          bestMinDistSq = distSq;
+          bestPos.setValues(cx, cy);
+        }
+      }
+    }
+
+    return bestPos;
+  }
+
+  double _nearestEnemyDistSq(double x, double y) {
+    double minDistSq = double.infinity;
+    for (final e in _entities) {
+      if (!e.isAlive || identical(e, _player)) continue;
+      final double dx = e.position.x - x;
+      final double dy = e.position.y - y;
+      final double dSq = dx * dx + dy * dy;
+      if (dSq < minDistSq) {
+        minDistSq = dSq;
+      }
+    }
+    return minDistSq;
+  }
+
+  /// Shows the preloaded rewarded ad for the one-time revive offer.
+  Future<void> attemptReviveAd() async {
+    if (_phase != MatchPhase.revivePrompt) return;
+    final ad = adService;
+    final currentPlayer = _player;
+    if (ad == null || currentPlayer == null) {
+      declineRevive();
+      return;
+    }
+
+    _reviveUsedThisMatch = true;
+    final bool earned = await ad.showRewardedAd();
+    if (!earned || _phase != MatchPhase.revivePrompt) {
+      declineRevive();
+      return;
+    }
+
+    final Vector2 revivePos = _pickRevivePosition();
+    currentPlayer.reviveAt(
+      revivePos,
+      startingOrbs: GameConfig.reviveStartingOrbs,
+      immunity: GameConfig.reviveImmunityDuration,
+    );
+    _reviveSnapshot = null;
+
+    polarityNotifier.value = currentPlayer.polarity;
+    orbCountNotifier.value = currentPlayer.orbCount;
+    flipCooldownProgressNotifier.value = 0.0;
+    _lastReportedCooldown = 0.0;
+    hasCrownNotifier.value = currentPlayer.hasCrown;
+    shotgunHeldNotifier.value = false;
+    aliveCountNotifier.value = _countAlive();
+
+    camera.follow(currentPlayer, snap: true);
+    _clearCameraShake();
+
+    world.add(
+      RippleEffect(
+        centerX: revivePos.x,
+        centerY: revivePos.y,
+        startRadius: currentPlayer.radius * 0.6,
+        endRadius: currentPlayer.radius * 3.8,
+        color: const Color(0xFFFFD54F),
+        duration: 0.48,
+        strokeWidth: 5.5,
+      ),
+    );
+    world.add(
+      SparkBurst(
+        x: revivePos.x,
+        y: revivePos.y,
+        primaryColor: const Color(0xFFFFD54F),
+        secondaryColor: currentPlayer.polarity.color,
+        count: 18,
+        minSpeed: 90,
+        maxSpeed: 280,
+        duration: 0.42,
+        random: _rng,
+      ),
+    );
+    _postKillFeed(
+      'SECOND CHANCE! ${GameConfig.reviveImmunityDuration.toStringAsFixed(1)}s SHIELD',
+      accentColor: const Color(0xFFFFD54F),
+      isCrownEvent: true,
+    );
+    _refreshLeaderboard();
+
+    overlays.remove(GameConfig.reviveOverlayId);
+    if (!overlays.isActive(GameConfig.controlsOverlayId)) {
+      overlays.add(GameConfig.controlsOverlayId);
+    }
+    _phase = MatchPhase.playing;
+    _gameState = GameState.playing;
+    gameStateNotifier.value = GameState.playing;
+    resumeEngine();
+  }
+
+  /// Finalizes Game Over when the player declines or misses the revive window.
+  void declineRevive() {
+    if (_phase != MatchPhase.revivePrompt) return;
+    overlays.remove(GameConfig.reviveOverlayId);
+    overlays.remove(GameConfig.controlsOverlayId);
+
+    final snap = _reviveSnapshot;
+    _reviveSnapshot = null;
+    final currentPlayer = _player;
+    if (currentPlayer == null) {
+      returnToMenu();
+      return;
+    }
+
+    final result = _buildFrozenResult(
+      player: currentPlayer,
+      finalRank: snap?.finalRank ?? 1,
+      isVictory: false,
+      wonByLastStanding: false,
+      timerExpired: false,
+      overridePeakScore: snap?.peakScore,
+      overrideKnockouts: snap?.knockouts,
+      overrideTimeSurvived: snap?.timeSurvived,
+      overrideWaveReached: snap?.waveReached,
+    );
+
+    _pendingResult = result;
+    _phase = MatchPhase.finished;
+    _gameState = GameState.results;
+    gameStateNotifier.value = GameState.results;
+    matchResultNotifier.value = result;
+    _recordCompletedMatchOnce();
+    if (!overlays.isActive(GameConfig.matchEndOverlayId)) {
+      overlays.add(GameConfig.matchEndOverlayId);
+    }
+    resumeEngine();
+  }
+
+  /// Shows a rewarded ad to double the match's earned coins on the Results screen.
+  Future<bool> claimDoubleCoins(MatchResult result) async {
+    final ad = adService;
+    if (ad == null || result.totalCoinsEarned <= 0) return false;
+    playUiTap();
+    final bool earned = await ad.showRewardedAd();
+    if (!earned) return false;
+    await storage.addBonusCoins(result.totalCoinsEarned);
+    unawaited(cloudSync?.syncNow());
+    audio.playOrbSteal();
+    haptics.steal();
+    return true;
+  }
+
+  /// Leaves the Results screen for the Main Menu after an eligible interstitial.
+  Future<void> leaveResultsToMenu() async {
+    playUiTap();
+    _recordCompletedMatchOnce();
+    await adService?.showInterstitialIfEligible();
+    returnToMenu();
+  }
+
+  /// Restarts from the Results screen after an eligible interstitial.
+  Future<void> leaveResultsAndRestart() async {
+    playUiTap();
+    _recordCompletedMatchOnce();
+    await adService?.showInterstitialIfEligible();
+    restartMatch();
   }
 
   void _finishWithResult(MatchResult result) {
@@ -2115,8 +2359,34 @@ class OrbitClashGame extends FlameGame {
     final currentPlayer = _player;
     final bool isPlayerEliminated =
         currentPlayer != null && victim.id == currentPlayer.id;
+    final bool canOfferRevive =
+        isPlayerEliminated &&
+        !cfg.allowRespawn &&
+        !_reviveUsedThisMatch &&
+        (adService?.rewardedReadyNotifier.value ?? false) &&
+        ((_activeMode == GameMode.battleRoyale &&
+                rank <= GameConfig.reviveBrMaxRemaining) ||
+            (_activeMode == GameMode.survival &&
+                _survivalWave >= GameConfig.reviveSurvivalMinWave));
+
+    if (canOfferRevive) {
+      if (_activeMode == GameMode.survival) {
+        _syncSurvivalScoreBonuses();
+      }
+      currentPlayer.syncPeakScore();
+      _reviveSnapshot = _ReviveSnapshot(
+        finalRank: rank,
+        peakScore: currentPlayer.peakScore,
+        knockouts: currentPlayer.knockouts,
+        timeSurvived: _activeMode == GameMode.survival
+            ? _survivalElapsed
+            : currentPlayer.survivalTime,
+        waveReached: _activeMode == GameMode.survival ? _survivalWave : null,
+      );
+    }
+
     final MatchResult? frozenPlayerResult =
-        (isPlayerEliminated && !cfg.allowRespawn)
+        (isPlayerEliminated && !cfg.allowRespawn && !canOfferRevive)
         ? _buildFrozenResult(
             player: currentPlayer,
             finalRank: rank,
@@ -2274,7 +2544,19 @@ class OrbitClashGame extends FlameGame {
       );
     }
 
-    if (frozenPlayerResult != null) {
+    if (canOfferRevive) {
+      hasCrownNotifier.value = false;
+      shotgunHeldNotifier.value = false;
+      _player?.setMoveInput(0, 0);
+      _player?.cancelShotgunCharge();
+      _clearCameraShake();
+      _phase = MatchPhase.revivePrompt;
+      overlays.remove(GameConfig.controlsOverlayId);
+      if (!overlays.isActive(GameConfig.reviveOverlayId)) {
+        overlays.add(GameConfig.reviveOverlayId);
+      }
+      pauseEngine();
+    } else if (frozenPlayerResult != null) {
       hasCrownNotifier.value = false;
       shotgunHeldNotifier.value = false;
       _finishWithResult(frozenPlayerResult);
