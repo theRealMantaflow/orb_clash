@@ -184,7 +184,7 @@ class BotController {
     final double ey = entity.position.y;
 
     // 1. Highest priority: stay inside the shrinking safe zone (sqrt-free).
-    if (zone.isOutsideWithMargin(ex, ey, 85.0)) {
+    if (zone.isActive && zone.isOutsideWithMargin(ex, ey, 85.0)) {
       final double toCenterX = GameConfig.arenaCenterX - ex;
       final double toCenterY = GameConfig.arenaCenterY - ey;
       final double distSq = toCenterX * toCenterX + toCenterY * toCenterY;
@@ -217,7 +217,11 @@ class BotController {
     OrbEntity? threat;
     double threatDistSq = 280.0 * 280.0;
     for (final other in allEntities) {
-      if (identical(other, entity) || !other.isAlive) continue;
+      if (identical(other, entity) ||
+          !other.isAlive ||
+          entity.isTeammateOf(other)) {
+        continue;
+      }
       final bool isLarger =
           other.orbCount > entity.orbCount + 1 ||
           (other.isBoss && entity.orbCount < 12);
@@ -239,7 +243,7 @@ class BotController {
         _moveX = dx / d;
         _moveY = dy / d;
         // Blend slightly inward toward safe center when fleeing (sqrt-free edge check).
-        if (zone.isOutsideWithMargin(ex, ey, 180.0)) {
+        if (zone.isActive && zone.isOutsideWithMargin(ex, ey, 180.0)) {
           final double cx = GameConfig.arenaCenterX - ex;
           final double cy = GameConfig.arenaCenterY - ey;
           final double cdSq = cx * cx + cy * cy;
@@ -310,7 +314,9 @@ class BotController {
       final double dy = orb.position.y - ey;
       final double dSq = dx * dx + dy * dy;
       if (dSq > 560.0 * 560.0) continue;
-      if (zone.isOutside(orb.position.x, orb.position.y)) continue;
+      if (zone.isActive && zone.isOutside(orb.position.x, orb.position.y)) {
+        continue;
+      }
       if (orb.polarity == entity.polarity) {
         if (dSq < clusterRadSq) matchCluster++;
         if (dSq < bestMatchDistSq) {
@@ -359,7 +365,11 @@ class BotController {
     double bestTargetDistSq = double.infinity;
     double bestScore = double.infinity;
     for (final other in allEntities) {
-      if (identical(other, entity) || !other.isAlive) continue;
+      if (identical(other, entity) ||
+          !other.isAlive ||
+          entity.isTeammateOf(other)) {
+        continue;
+      }
       final double dx = other.position.x - ex;
       final double dy = other.position.y - ey;
       final double distSq = dx * dx + dy * dy;
@@ -430,7 +440,11 @@ class BotController {
     OrbEntity? closest;
     double closestDistSq = 480.0 * 480.0;
     for (final other in allEntities) {
-      if (identical(other, entity) || !other.isAlive) continue;
+      if (identical(other, entity) ||
+          !other.isAlive ||
+          entity.isTeammateOf(other)) {
+        continue;
+      }
       final double dx = other.position.x - ex;
       final double dy = other.position.y - ey;
       final double dSq = dx * dx + dy * dy;
@@ -463,14 +477,16 @@ class BotController {
       return;
     }
 
-    final double cx = ex - GameConfig.arenaCenterX;
-    final double cy = ey - GameConfig.arenaCenterY;
-    final double distFromCenterSq = cx * cx + cy * cy;
-    final double safeCenterR = zone.currentRadius * 0.65;
-    if (distFromCenterSq > 420.0 * 420.0 &&
-        distFromCenterSq > safeCenterR * safeCenterR) {
-      _steerToward(GameConfig.arenaCenterX, GameConfig.arenaCenterY, ex, ey);
-      return;
+    if (zone.isActive) {
+      final double cx = ex - GameConfig.arenaCenterX;
+      final double cy = ey - GameConfig.arenaCenterY;
+      final double distFromCenterSq = cx * cx + cy * cy;
+      final double safeCenterR = zone.currentRadius * 0.65;
+      if (distFromCenterSq > 420.0 * 420.0 &&
+          distFromCenterSq > safeCenterR * safeCenterR) {
+        _steerToward(GameConfig.arenaCenterX, GameConfig.arenaCenterY, ex, ey);
+        return;
+      }
     }
 
     if (entity.orbCount < 14) {
@@ -505,7 +521,9 @@ class BotController {
         final double dy = orb.position.y - ey;
         final double dSq = dx * dx + dy * dy;
         if (dSq >= bestMatchDistSq) continue;
-        if (zone.isOutside(orb.position.x, orb.position.y)) continue;
+        if (zone.isActive && zone.isOutside(orb.position.x, orb.position.y)) {
+          continue;
+        }
         if (orb.polarity == entity.polarity) {
           bestMatchDistSq = dSq;
           bestMatch = orb;

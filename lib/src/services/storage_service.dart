@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
+import '../game_mode.dart';
 
 /// Identifiers for the three permanent upgrades.
 enum UpgradeType {
@@ -25,6 +26,13 @@ class StorageService extends ChangeNotifier {
   static const String _kBestRank = 'best_rank';
   static const String _kMatchesPlayed = 'matches_played';
 
+  static const String _kSelectedMode = 'selected_mode';
+  static const String _kSurvivalHighScore = 'survival_high_score';
+  static const String _kSurvivalBestTime = 'survival_best_time';
+  static const String _kSurvivalBestWave = 'survival_best_wave';
+  static const String _kTeam5v5Wins = 'team_5v5_wins';
+  static const String _kTeam5v5HighScore = 'team_5v5_high_score';
+
   static const String _kStartingOrbsLevel = 'upgrade_starting_orbs_level';
   static const String _kSpinSpeedLevel = 'upgrade_spin_speed_level';
   static const String _kMagnetRadiusLevel = 'upgrade_magnet_radius_level';
@@ -46,6 +54,13 @@ class StorageService extends ChangeNotifier {
   int _highScore = 0;
   int _bestRank = 0;
   int _matchesPlayed = 0;
+
+  GameMode _selectedMode = GameMode.battleRoyale;
+  int _survivalHighScore = 0;
+  double _survivalBestTime = 0.0;
+  int _survivalBestWave = 0;
+  int _team5v5Wins = 0;
+  int _team5v5HighScore = 0;
 
   int _startingOrbsLevel = 0;
   int _spinSpeedLevel = 0;
@@ -71,6 +86,13 @@ class StorageService extends ChangeNotifier {
     _highScore = (_prefs.getInt(_kHighScore) ?? 0).clamp(0, 99999999);
     _bestRank = (_prefs.getInt(_kBestRank) ?? 0).clamp(0, GameConfig.totalCompetitors);
     _matchesPlayed = (_prefs.getInt(_kMatchesPlayed) ?? 0).clamp(0, 99999999);
+
+    _selectedMode = GameMode.fromId(_prefs.getString(_kSelectedMode));
+    _survivalHighScore = (_prefs.getInt(_kSurvivalHighScore) ?? 0).clamp(0, 99999999);
+    _survivalBestTime = (_prefs.getDouble(_kSurvivalBestTime) ?? 0.0).clamp(0.0, 9999999.0);
+    _survivalBestWave = (_prefs.getInt(_kSurvivalBestWave) ?? 0).clamp(0, 999999);
+    _team5v5Wins = (_prefs.getInt(_kTeam5v5Wins) ?? 0).clamp(0, 99999999);
+    _team5v5HighScore = (_prefs.getInt(_kTeam5v5HighScore) ?? 0).clamp(0, 99999999);
 
     _startingOrbsLevel = (_prefs.getInt(_kStartingOrbsLevel) ?? 0).clamp(
       0,
@@ -125,6 +147,21 @@ class StorageService extends ChangeNotifier {
   int get bestRank => _bestRank;
   int get matchesPlayed => _matchesPlayed;
 
+  // --- Mode Selection & Per-Mode Stats ---
+  GameMode get selectedMode => _selectedMode;
+  int get survivalHighScore => _survivalHighScore;
+  double get survivalBestTime => _survivalBestTime;
+  int get survivalBestWave => _survivalBestWave;
+  int get team5v5Wins => _team5v5Wins;
+  int get team5v5HighScore => _team5v5HighScore;
+
+  Future<void> setSelectedMode(GameMode mode) async {
+    if (mode == _selectedMode) return;
+    _selectedMode = mode;
+    await _prefs.setString(_kSelectedMode, _selectedMode.id);
+    notifyListeners();
+  }
+
   // --- Upgrade Getters ---
   int get startingOrbsLevel => _startingOrbsLevel;
   int get spinSpeedLevel => _spinSpeedLevel;
@@ -162,30 +199,66 @@ class StorageService extends ChangeNotifier {
 
   // --- Match Result Persistence ---
   Future<({bool isNewHighScore, bool isNewBestRank})> recordMatchResult({
+    GameMode mode = GameMode.battleRoyale,
     required int peakScore,
     required int finalRank,
     required int coinsEarned,
+    int? waveReached,
+    double? timeSurvived,
+    bool isVictory = false,
   }) async {
-    final bool isNewHighScore = peakScore > _highScore;
-    if (isNewHighScore) {
-      _highScore = peakScore;
-    }
+    bool isNewHighScore = false;
+    bool isNewBestRank = false;
+    final List<Future<bool>> writes = [];
 
-    final bool isNewBestRank =
-        finalRank > 0 && (_bestRank == 0 || finalRank < _bestRank);
-    if (isNewBestRank) {
-      _bestRank = finalRank;
+    switch (mode) {
+      case GameMode.battleRoyale:
+        isNewHighScore = peakScore > _highScore;
+        if (isNewHighScore) {
+          _highScore = peakScore;
+          writes.add(_prefs.setInt(_kHighScore, _highScore));
+        }
+
+        isNewBestRank =
+            finalRank > 0 && (_bestRank == 0 || finalRank < _bestRank);
+        if (isNewBestRank) {
+          _bestRank = finalRank;
+          writes.add(_prefs.setInt(_kBestRank, _bestRank));
+        }
+
+      case GameMode.survival:
+        isNewHighScore = peakScore > _survivalHighScore;
+        if (isNewHighScore) {
+          _survivalHighScore = peakScore;
+          writes.add(_prefs.setInt(_kSurvivalHighScore, _survivalHighScore));
+        }
+        if (timeSurvived != null && timeSurvived > _survivalBestTime) {
+          _survivalBestTime = timeSurvived;
+          writes.add(_prefs.setDouble(_kSurvivalBestTime, _survivalBestTime));
+        }
+        if (waveReached != null && waveReached > _survivalBestWave) {
+          _survivalBestWave = waveReached;
+          writes.add(_prefs.setInt(_kSurvivalBestWave, _survivalBestWave));
+        }
+
+      case GameMode.team5v5:
+        isNewHighScore = peakScore > _team5v5HighScore;
+        if (isNewHighScore) {
+          _team5v5HighScore = peakScore;
+          writes.add(_prefs.setInt(_kTeam5v5HighScore, _team5v5HighScore));
+        }
+        if (isVictory) {
+          _team5v5Wins += 1;
+          writes.add(_prefs.setInt(_kTeam5v5Wins, _team5v5Wins));
+        }
     }
 
     _coins += coinsEarned;
     _matchesPlayed += 1;
+    writes.add(_prefs.setInt(_kCoins, _coins));
+    writes.add(_prefs.setInt(_kMatchesPlayed, _matchesPlayed));
 
-    await Future.wait([
-      _prefs.setInt(_kCoins, _coins),
-      _prefs.setInt(_kHighScore, _highScore),
-      _prefs.setInt(_kBestRank, _bestRank),
-      _prefs.setInt(_kMatchesPlayed, _matchesPlayed),
-    ]);
+    await Future.wait(writes);
     notifyListeners();
     return (isNewHighScore: isNewHighScore, isNewBestRank: isNewBestRank);
   }
@@ -275,13 +348,19 @@ class StorageService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Resets coins, stats, upgrades, and unlocked skins back to defaults while
-  /// keeping user settings intact.
+  /// Resets coins, stats, per-mode records, upgrades, and unlocked skins back
+  /// to defaults while keeping user settings intact.
   Future<void> resetProgress() async {
     _coins = 0;
     _highScore = 0;
     _bestRank = 0;
     _matchesPlayed = 0;
+
+    _survivalHighScore = 0;
+    _survivalBestTime = 0.0;
+    _survivalBestWave = 0;
+    _team5v5Wins = 0;
+    _team5v5HighScore = 0;
 
     _startingOrbsLevel = 0;
     _spinSpeedLevel = 0;
@@ -297,6 +376,11 @@ class StorageService extends ChangeNotifier {
       _prefs.setInt(_kHighScore, _highScore),
       _prefs.setInt(_kBestRank, _bestRank),
       _prefs.setInt(_kMatchesPlayed, _matchesPlayed),
+      _prefs.setInt(_kSurvivalHighScore, _survivalHighScore),
+      _prefs.setDouble(_kSurvivalBestTime, _survivalBestTime),
+      _prefs.setInt(_kSurvivalBestWave, _survivalBestWave),
+      _prefs.setInt(_kTeam5v5Wins, _team5v5Wins),
+      _prefs.setInt(_kTeam5v5HighScore, _team5v5HighScore),
       _prefs.setInt(_kStartingOrbsLevel, _startingOrbsLevel),
       _prefs.setInt(_kSpinSpeedLevel, _spinSpeedLevel),
       _prefs.setInt(_kMagnetRadiusLevel, _magnetRadiusLevel),

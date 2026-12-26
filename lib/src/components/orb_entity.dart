@@ -6,6 +6,7 @@ import 'package:flame/game.dart';
 import 'package:flutter/painting.dart' as painting;
 
 import '../config.dart';
+import '../game_mode.dart';
 import 'orbiting_orb.dart';
 import 'skin_renderer.dart';
 
@@ -31,6 +32,7 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     this.isBot = false,
     this.isBoss = false,
     this.hasCrown = false,
+    this.team,
     this.baseSpeedMultiplier = 1.0,
     this.turnAcceleration = GameConfig.moveAcceleration,
     this.turnDeceleration = GameConfig.moveDeceleration,
@@ -91,7 +93,11 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   final double radius;
   final bool isBot;
   final bool isBoss;
+  final TeamSide? team;
   final double baseSpeedMultiplier;
+
+  /// Returns true when both entities belong to the same non-null team.
+  bool isTeammateOf(OrbEntity other) => team != null && team == other.team;
   final double turnAcceleration;
   final double turnDeceleration;
   final String skinId;
@@ -118,9 +124,11 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
 
   bool hasCrown;
   int knockouts = 0;
+  int bonusScore = 0;
   int peakScore = 0;
   double survivalTime = 0.0;
   int? finalRank;
+  double respawnTimer = 0.0;
   double zoneDamageTimer = 0.0;
   double zoneHurtFlash = 0.0;
 
@@ -132,8 +140,8 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   double immunityTimer;
   bool get isImmune => immunityTimer > 0.0;
 
-  /// Leaderboard ranking value (orb count + knockouts).
-  int get score => orbCount + knockouts;
+  /// Leaderboard ranking value (orb count + knockouts + optional mode bonus).
+  int get score => orbCount + knockouts + bonusScore;
 
   /// Updates [peakScore] if the current score is higher.
   void syncPeakScore() {
@@ -244,6 +252,12 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   static final ui.Color _magentaRimGlow = GameConfig.neonMagenta.withValues(alpha: 0.34);
   static const ui.Color _crownRimGlow = ui.Color(0x55FFD54F);
   static const ui.Color _crownRimColor = ui.Color(0xFFFFE082);
+  static const ui.Color _teamGoldGlow = ui.Color(0x42FFD54F);
+  static const ui.Color _teamGoldRing = ui.Color(0xEBFFD54F);
+  static const ui.Color _teamGoldName = ui.Color(0xFFFFE57F);
+  static const ui.Color _teamEmeraldGlow = ui.Color(0x4200E676);
+  static const ui.Color _teamEmeraldRing = ui.Color(0xEB00E676);
+  static const ui.Color _teamEmeraldName = ui.Color(0xFF69F0AE);
 
   // Pre-allocated paints: zero MaskFilter.blur passes.
   final ui.Paint _auraOuterPaint = ui.Paint()..style = ui.PaintingStyle.fill;
@@ -326,12 +340,30 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
   final ui.Paint _shieldOrbPaint = ui.Paint()
     ..style = ui.PaintingStyle.stroke
     ..strokeWidth = 2.5;
+  final ui.Paint _teamRingGlowPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 6.5;
+  final ui.Paint _teamRingPaint = ui.Paint()
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 2.4;
+  final ui.Paint _teamDotPaint = ui.Paint()..style = ui.PaintingStyle.fill;
+  final ui.Paint _teamDotBorderPaint = ui.Paint()
+    ..color = const ui.Color(0xCC060811)
+    ..style = ui.PaintingStyle.stroke
+    ..strokeWidth = 1.4;
 
   void _buildNamePainter() {
+    final ui.Color nameColor = isBoss
+        ? const ui.Color(0xFFFFE082)
+        : (team == TeamSide.gold
+              ? _teamGoldName
+              : (team == TeamSide.emerald
+                    ? _teamEmeraldName
+                    : const ui.Color(0xFFE0ECFF)));
     final textSpan = painting.TextSpan(
       text: name,
       style: painting.TextStyle(
-        color: isBoss ? const ui.Color(0xFFFFE082) : const ui.Color(0xFFE0ECFF),
+        color: nameColor,
         fontSize: isBoss ? 12.5 : 10.5,
         fontWeight: isBoss ? ui.FontWeight.w800 : ui.FontWeight.w600,
         letterSpacing: 0.4,
@@ -493,6 +525,36 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     _moveInput.setZero();
     orbitingOrbs.clear();
     onOrbCountChanged?.call(0);
+  }
+
+  /// Respawns the entity cleanly at [pos] with fresh orbs and spawn immunity.
+  void reviveAt(
+    Vector2 pos, {
+    required int startingOrbs,
+    required double immunity,
+  }) {
+    isAlive = true;
+    finalRank = null;
+    hasCrown = false;
+    position.setFrom(pos);
+    _velocity.setZero();
+    _moveInput.setZero();
+    respawnTimer = 0.0;
+    zoneDamageTimer = 0.0;
+    zoneHurtFlash = 0.0;
+    lastHitBy = null;
+    lastHitTimer = 0.0;
+    _isChargingShotgun = false;
+    _currentOrbitRadius = _baseOrbitRadius;
+    _flipCooldownRemaining = 0.0;
+    stealCooldownRemaining = 0.0;
+    bounceCooldownRemaining = 0.0;
+    _flipFlashTimer = 0.0;
+    _shotgunReleaseFlash = 0.0;
+    _happyEyeTimer = 0.0;
+    _flinchEyeTimer = 0.0;
+    immunityTimer = immunity;
+    seedOrbs(startingOrbs, notify: true);
   }
 
   @override
@@ -684,6 +746,18 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
     canvas.drawCircle(_shadowCenter, radius * 1.18, _shadowOuterPaint);
     canvas.drawCircle(_shadowCenter, radius * 0.98, _shadowInnerPaint);
 
+    // 1b. Subtle team affiliation halo/ring (Gold/Emerald) cleanly separated
+    //     from Cyan/Magenta polarity (zero MaskFilter.blur).
+    final entityTeam = team;
+    if (entityTeam != null) {
+      final bool isGold = entityTeam == TeamSide.gold;
+      final double teamRingR = radius + 9.0;
+      _teamRingGlowPaint.color = isGold ? _teamGoldGlow : _teamEmeraldGlow;
+      _teamRingPaint.color = isGold ? _teamGoldRing : _teamEmeraldRing;
+      canvas.drawCircle(center, teamRingR, _teamRingGlowPaint);
+      canvas.drawCircle(center, teamRingR, _teamRingPaint);
+    }
+
     // 2. Layered translucent polarity aura halo (zero shader allocations).
     final double auraRadius =
         radius * (_isChargingShotgun ? 2.45 : (isBoss ? 2.25 : 2.05)) * breath;
@@ -863,13 +937,29 @@ class OrbEntity extends PositionComponent with HasGameReference<FlameGame> {
       _renderCrown(canvas, center);
     }
 
-    // 12. Subtle cached bot nameplate below core.
+    // 12. Subtle cached bot nameplate below core (+ team dot when in team mode).
     final painter = _namePainter;
     if (painter != null) {
-      painter.paint(
-        canvas,
-        ui.Offset(center.dx - painter.width * 0.5, center.dy + radius + 8.0),
-      );
+      final entityTeam = team;
+      final double labelY = center.dy + radius + (entityTeam != null ? 13.0 : 8.0);
+      if (entityTeam != null) {
+        const double dotR = 3.2;
+        const double dotGap = 5.0;
+        final double totalW = dotR * 2.0 + dotGap + painter.width;
+        final double startX = center.dx - totalW * 0.5;
+        final ui.Offset dotCenter = ui.Offset(
+          startX + dotR,
+          labelY + painter.height * 0.5,
+        );
+        _teamDotPaint.color = entityTeam == TeamSide.gold
+            ? _teamGoldRing
+            : _teamEmeraldRing;
+        canvas.drawCircle(dotCenter, dotR, _teamDotPaint);
+        canvas.drawCircle(dotCenter, dotR, _teamDotBorderPaint);
+        painter.paint(canvas, ui.Offset(startX + dotR * 2.0 + dotGap, labelY));
+      } else {
+        painter.paint(canvas, ui.Offset(center.dx - painter.width * 0.5, labelY));
+      }
     }
   }
 

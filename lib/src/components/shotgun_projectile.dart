@@ -5,6 +5,7 @@ import 'package:flame/components.dart';
 import 'package:flame/game.dart';
 
 import '../config.dart';
+import '../game_mode.dart';
 import 'orb_entity.dart';
 
 /// Fast radial projectile fired when releasing the SHOTGUN button.
@@ -21,6 +22,7 @@ class ShotgunProjectile extends PositionComponent
     this.maxDistance = GameConfig.shotgunMaxDistance,
     this.radius = GameConfig.shotgunProjectileRadius,
   }) : ownerId = owner.id,
+       ownerTeam = owner.team,
        _trailX = List<double>.filled(
          GameConfig.shotgunTrailLength,
          startPosition.x,
@@ -38,6 +40,7 @@ class ShotgunProjectile extends PositionComponent
 
   final OrbEntity owner;
   final int ownerId;
+  final TeamSide? ownerTeam;
   final Polarity polarity;
   final double dirX;
   final double dirY;

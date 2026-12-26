@@ -14,6 +14,7 @@ import 'components/orb_entity.dart';
 import 'components/particle_effects.dart';
 import 'components/shotgun_projectile.dart';
 import 'config.dart';
+import 'game_mode.dart';
 import 'services/audio_service.dart';
 import 'services/haptic_service.dart';
 import 'services/storage_service.dart';
@@ -77,6 +78,10 @@ class MatchResult {
     required this.placementCoins,
     required this.koCoins,
     required this.totalCoinsEarned,
+    this.mode = GameMode.battleRoyale,
+    this.waveReached,
+    this.teamGoldKos,
+    this.teamEmeraldKos,
   });
 
   final bool isVictory;
@@ -93,6 +98,10 @@ class MatchResult {
   final int placementCoins;
   final int koCoins;
   final int totalCoinsEarned;
+  final GameMode mode;
+  final int? waveReached;
+  final int? teamGoldKos;
+  final int? teamEmeraldKos;
 }
 
 /// Main Flame game coordinating the menu backdrop, 16-player (1 player + 15
@@ -103,7 +112,9 @@ class OrbitClashGame extends FlameGame {
     required this.storage,
     required this.audio,
     required this.haptics,
-  }) : super(
+  }) : _activeMode = storage.selectedMode,
+       activeModeNotifier = ValueNotifier<GameMode>(storage.selectedMode),
+       super(
          world: World(),
          camera: CameraComponent(),
        ) {
@@ -115,15 +126,24 @@ class OrbitClashGame extends FlameGame {
   final HapticService haptics;
   final math.Random _rng = math.Random();
 
+  GameMode _activeMode;
+  GameMode get activeMode => _activeMode;
+
   DangerZone? _dangerZone;
   OrbEntity? _player;
   OrbEntity? get player => _player;
 
   final List<OrbEntity> _entities = [];
   final List<OrbEntity> _aliveScratch = [];
+  final List<OrbEntity> _pendingBotRemovals = [];
   final List<BotController> _botControllers = [];
   final List<LooseOrb> _looseOrbs = [];
   final List<ShotgunProjectile> _projectiles = [];
+
+  List<String> _botNamePool = const [];
+  List<String> _bossNamePool = const [];
+  int _botNameCursor = 0;
+  int _bossNameCursor = 0;
 
   GameState _gameState = GameState.menu;
   GameState get gameState => _gameState;
@@ -132,6 +152,19 @@ class OrbitClashGame extends FlameGame {
   double _matchTimeRemaining = GameConfig.matchDuration;
   double _matchEndDelayTimer = 0.0;
   MatchResult? _pendingResult;
+
+  // Survival mode runtime state.
+  double _survivalElapsed = 0.0;
+  int _survivalWave = 1;
+  double _survivalSpawnTimer = 0.0;
+  double _survivalBossTimer = 0.0;
+  int _lastReportedSurvivalSecond = 0;
+  int _lastSurvivalBonusTick = 0;
+
+  // 5v5 Team Clash runtime state.
+  int _teamGoldKos = 0;
+  int _teamEmeraldKos = 0;
+  int _lastReportedRespawnTenths = 0;
 
   double _menuTime = 0.0;
 
@@ -155,6 +188,19 @@ class OrbitClashGame extends FlameGame {
     if (!storage.screenShakeEnabled) {
       _clearCameraShake();
     }
+    if (_gameState == GameState.menu && _activeMode != storage.selectedMode) {
+      _activeMode = storage.selectedMode;
+      activeModeNotifier.value = _activeMode;
+    }
+  }
+
+  /// Updates the active mode and persists it to [StorageService].
+  void selectMode(GameMode mode) {
+    if (_activeMode == mode && storage.selectedMode == mode) return;
+    playUiTap();
+    _activeMode = mode;
+    activeModeNotifier.value = mode;
+    unawaited(storage.setSelectedMode(mode));
   }
 
   /// Subtle click sound + crisp light tick haptic for menu & modal buttons.
@@ -246,6 +292,7 @@ class OrbitClashGame extends FlameGame {
   int get highScore => storage.highScore;
 
   // Reactive state notifiers.
+  final ValueNotifier<GameMode> activeModeNotifier;
   final ValueNotifier<GameState> gameStateNotifier = ValueNotifier<GameState>(
     GameState.menu,
   );
@@ -265,6 +312,14 @@ class OrbitClashGame extends FlameGame {
   final ValueNotifier<int> aliveCountNotifier = ValueNotifier<int>(
     GameConfig.totalCompetitors,
   );
+  final ValueNotifier<int> survivalWaveNotifier = ValueNotifier<int>(1);
+  final ValueNotifier<double> survivalElapsedNotifier = ValueNotifier<double>(
+    0.0,
+  );
+  final ValueNotifier<int> teamGoldKosNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> teamEmeraldKosNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<double> playerRespawnTimerNotifier =
+      ValueNotifier<double>(0.0);
   final ValueNotifier<List<LeaderboardEntry>> leaderboardNotifier =
       ValueNotifier<List<LeaderboardEntry>>(const []);
   final ValueNotifier<KillFeedMessage?> killFeedNotifier =
@@ -301,6 +356,7 @@ class OrbitClashGame extends FlameGame {
       proj.removeFromParent();
     }
     _entities.clear();
+    _pendingBotRemovals.clear();
     _botControllers.clear();
     _looseOrbs.clear();
     _projectiles.clear();
@@ -326,6 +382,7 @@ class OrbitClashGame extends FlameGame {
     killFeedNotifier.value = null;
     matchResultNotifier.value = null;
     shotgunHeldNotifier.value = false;
+    playerRespawnTimerNotifier.value = 0.0;
 
     camera.stop();
     camera.viewfinder.position = Vector2(
@@ -358,38 +415,100 @@ class OrbitClashGame extends FlameGame {
     return kCoreSkins[_rng.nextInt(kCoreSkins.length)].id;
   }
 
+  String _nextBotName() {
+    if (_botNamePool.isEmpty) {
+      _botNamePool = List<String>.from(kScavengerHunterNames)..shuffle(_rng);
+      _botNameCursor = 0;
+    }
+    return _botNamePool[_botNameCursor++ % _botNamePool.length];
+  }
+
+  String _nextBossName() {
+    if (_bossNamePool.isEmpty) {
+      _bossNamePool = List<String>.from(kBossNames)..shuffle(_rng);
+      _bossNameCursor = 0;
+    }
+    return _bossNamePool[_bossNameCursor++ % _bossNamePool.length];
+  }
+
   void _setupMatchEntities() {
+    final cfg = gameModeConfig(_activeMode);
     _phase = MatchPhase.playing;
-    _matchTimeRemaining = GameConfig.matchDuration;
+    _matchTimeRemaining = cfg.matchDuration;
     _matchEndDelayTimer = 0.0;
     _pendingResult = null;
     _replenishTimer = 0.0;
     _leaderboardTimer = 0.0;
     _killFeedTimer = 0.0;
-    _lastReportedSeconds = GameConfig.matchDuration.ceil();
+    _lastReportedSeconds = cfg.hasCountdownTimer ? cfg.matchDuration.ceil() : 0;
     _lastReportedCooldown = 0.0;
 
-    _dangerZone?.reset();
+    _survivalElapsed = 0.0;
+    _survivalWave = 1;
+    _survivalSpawnTimer = 0.0;
+    _survivalBossTimer = 0.0;
+    _lastReportedSurvivalSecond = 0;
+    _lastSurvivalBonusTick = 0;
 
-    // Pick shuffled bot names for fresh matches.
-    final botNames = List<String>.from(kScavengerHunterNames)..shuffle(_rng);
-    final bossNames = List<String>.from(kBossNames)..shuffle(_rng);
-    int nameIdx = 0;
+    _teamGoldKos = 0;
+    _teamEmeraldKos = 0;
+    _lastReportedRespawnTenths = 0;
 
-    // 1. Player spawns safely on a mid-ring inside the arena with persisted
-    //    name, upgrade bonuses, and equipped procedural skin.
-    final double playerAngle = _rng.nextDouble() * math.pi * 2.0;
-    const double playerRingR = 660.0;
-    final int startingOrbs = storage.startingOrbs;
+    _botNamePool = List<String>.from(kScavengerHunterNames)..shuffle(_rng);
+    _bossNamePool = List<String>.from(kBossNames)..shuffle(_rng);
+    _botNameCursor = 0;
+    _bossNameCursor = 0;
+
+    final zone = _dangerZone;
+    if (zone != null) {
+      zone.isActive = cfg.usesDangerZone;
+      zone.reset(duration: cfg.matchDuration);
+    }
+
+    late final OrbEntity newPlayer;
+    switch (_activeMode) {
+      case GameMode.battleRoyale:
+        newPlayer = _setupBattleRoyaleEntities();
+      case GameMode.survival:
+        newPlayer = _setupSurvivalEntities();
+      case GameMode.team5v5:
+        newPlayer = _setupTeam5v5Entities();
+    }
+
+    // Spawn 70 loose orbs across the arena (50% Cyan, 50% Magenta).
+    for (int i = 0; i < GameConfig.maxLooseOrbs; i++) {
+      _spawnLooseOrbAtRandom(i.isEven ? Polarity.cyan : Polarity.magenta);
+    }
+
+    // Sync HUD notifiers immediately after assigning _player.
+    polarityNotifier.value = newPlayer.polarity;
+    shotgunHeldNotifier.value = false;
+    orbCountNotifier.value = newPlayer.orbCount;
+    hasCrownNotifier.value = newPlayer.hasCrown;
+    flipCooldownProgressNotifier.value = 0.0;
+    matchTimeRemainingNotifier.value = _matchTimeRemaining;
+    aliveCountNotifier.value = _countAlive();
+    survivalWaveNotifier.value = _survivalWave;
+    survivalElapsedNotifier.value = _survivalElapsed;
+    teamGoldKosNotifier.value = _teamGoldKos;
+    teamEmeraldKosNotifier.value = _teamEmeraldKos;
+    playerRespawnTimerNotifier.value = 0.0;
+    killFeedNotifier.value = null;
+    matchResultNotifier.value = null;
+    _refreshLeaderboard();
+  }
+
+  OrbEntity _createPlayerEntity({
+    required Vector2 startPosition,
+    TeamSide? team,
+  }) {
     late final OrbEntity newPlayer;
     newPlayer = OrbEntity(
       name: storage.playerName,
-      startPosition: Vector2(
-        GameConfig.arenaCenterX + math.cos(playerAngle) * playerRingR,
-        GameConfig.arenaCenterY + math.sin(playerAngle) * playerRingR,
-      ),
+      startPosition: startPosition,
       initialPolarity: Polarity.cyan,
-      initialOrbCount: startingOrbs,
+      team: team,
+      initialOrbCount: storage.startingOrbs,
       skinId: storage.equippedSkin,
       spinSpeedMultiplier: storage.spinSpeedMultiplier,
       magnetRadiusMultiplier: storage.magnetRadiusMultiplier,
@@ -404,39 +523,78 @@ class OrbitClashGame extends FlameGame {
     _player = newPlayer;
     world.add(newPlayer);
     _entities.add(newPlayer);
+    return newPlayer;
+  }
+
+  OrbEntity _spawnBotEntity({
+    required Vector2 position,
+    required BotArchetype archetype,
+    Polarity? initialPolarity,
+    TeamSide? team,
+    bool hasCrown = false,
+  }) {
+    final bool isBoss = archetype == BotArchetype.boss;
+    final bot = OrbEntity(
+      name: isBoss ? _nextBossName() : _nextBotName(),
+      startPosition: position,
+      initialPolarity:
+          initialPolarity ?? (_rng.nextBool() ? Polarity.cyan : Polarity.magenta),
+      radius: isBoss ? GameConfig.bossRadius : GameConfig.playerRadius,
+      isBot: true,
+      isBoss: isBoss,
+      hasCrown: hasCrown || isBoss,
+      team: team,
+      skinId: _randomBotSkin(),
+      baseSpeedMultiplier: isBoss ? GameConfig.bossSpeedMultiplier : 1.0,
+      turnAcceleration: isBoss
+          ? GameConfig.bossTurnAcceleration
+          : GameConfig.moveAcceleration,
+      turnDeceleration: isBoss
+          ? GameConfig.bossTurnDeceleration
+          : GameConfig.moveDeceleration,
+      initialOrbCount: isBoss
+          ? GameConfig.bossStartingOrbs
+          : GameConfig.playerStartingOrbs,
+      immunityTimer: GameConfig.spawnImmunityDuration,
+      onFireShotgun: _handleShotgunFire,
+    );
+    world.add(bot);
+    _entities.add(bot);
+    _botControllers.add(
+      BotController(
+        entity: bot,
+        archetype: archetype,
+        random: _rng,
+      ),
+    );
+    return bot;
+  }
+
+  OrbEntity _setupBattleRoyaleEntities() {
+    // 1. Player spawns safely on a mid-ring inside the arena.
+    final double playerAngle = _rng.nextDouble() * math.pi * 2.0;
+    const double playerRingR = 660.0;
+    final newPlayer = _createPlayerEntity(
+      startPosition: Vector2(
+        GameConfig.arenaCenterX + math.cos(playerAngle) * playerRingR,
+        GameConfig.arenaCenterY + math.sin(playerAngle) * playerRingR,
+      ),
+    );
 
     // 2. Spawn 3 Boss Giants near the arena center with golden Crowns & 10 orbs.
     final double bossBaseAngle = _rng.nextDouble() * math.pi * 2.0;
     for (int i = 0; i < GameConfig.bossBotCount; i++) {
-      final double a = bossBaseAngle + (math.pi * 2.0 * i) / GameConfig.bossBotCount;
+      final double a =
+          bossBaseAngle + (math.pi * 2.0 * i) / GameConfig.bossBotCount;
       final double dist = 250.0 + _rng.nextDouble() * 140.0;
-      final boss = OrbEntity(
-        name: bossNames[i % bossNames.length],
-        startPosition: Vector2(
+      _spawnBotEntity(
+        position: Vector2(
           GameConfig.arenaCenterX + math.cos(a) * dist,
           GameConfig.arenaCenterY + math.sin(a) * dist,
         ),
+        archetype: BotArchetype.boss,
         initialPolarity: i.isEven ? Polarity.magenta : Polarity.cyan,
-        radius: GameConfig.bossRadius,
-        isBot: true,
-        isBoss: true,
         hasCrown: true,
-        skinId: _randomBotSkin(),
-        baseSpeedMultiplier: GameConfig.bossSpeedMultiplier,
-        turnAcceleration: GameConfig.bossTurnAcceleration,
-        turnDeceleration: GameConfig.bossTurnDeceleration,
-        initialOrbCount: GameConfig.bossStartingOrbs,
-        immunityTimer: GameConfig.spawnImmunityDuration,
-        onFireShotgun: _handleShotgunFire,
-      );
-      world.add(boss);
-      _entities.add(boss);
-      _botControllers.add(
-        BotController(
-          entity: boss,
-          archetype: BotArchetype.boss,
-          random: _rng,
-        ),
       );
     }
 
@@ -460,43 +618,144 @@ class OrbitClashGame extends FlameGame {
       final double y = (GameConfig.arenaCenterY + math.sin(angle) * ringDist)
           .clamp(140.0, GameConfig.arenaHeight - 140.0);
 
-      final bot = OrbEntity(
-        name: botNames[nameIdx++ % botNames.length],
-        startPosition: Vector2(x, y),
-        initialPolarity: _rng.nextBool() ? Polarity.cyan : Polarity.magenta,
-        isBot: true,
-        skinId: _randomBotSkin(),
-        initialOrbCount: GameConfig.playerStartingOrbs,
-        immunityTimer: GameConfig.spawnImmunityDuration,
-        onFireShotgun: _handleShotgunFire,
-      );
-      world.add(bot);
-      _entities.add(bot);
-      _botControllers.add(
-        BotController(
-          entity: bot,
-          archetype: archetypes[i],
-          random: _rng,
-        ),
+      _spawnBotEntity(
+        position: Vector2(x, y),
+        archetype: archetypes[i],
       );
     }
 
-    // 4. Spawn 70 loose orbs across the arena (50% Cyan, 50% Magenta).
-    for (int i = 0; i < GameConfig.maxLooseOrbs; i++) {
-      _spawnLooseOrbAtRandom(i.isEven ? Polarity.cyan : Polarity.magenta);
+    return newPlayer;
+  }
+
+  OrbEntity _setupSurvivalEntities() {
+    // Player spawns at arena center; 6 initial bots (4 Scavengers, 2 Hunters)
+    // spawn at safe distance (> 520 units from player).
+    final newPlayer = _createPlayerEntity(
+      startPosition: Vector2(GameConfig.arenaCenterX, GameConfig.arenaCenterY),
+    );
+
+    const List<BotArchetype> initialArchetypes = [
+      BotArchetype.scavenger,
+      BotArchetype.scavenger,
+      BotArchetype.scavenger,
+      BotArchetype.scavenger,
+      BotArchetype.hunter,
+      BotArchetype.hunter,
+    ];
+    for (int i = 0; i < initialArchetypes.length; i++) {
+      final double baseAngle = (math.pi * 2.0 * i) / initialArchetypes.length;
+      final double angle = baseAngle + (_rng.nextDouble() - 0.5) * 0.35;
+      final double dist = 560.0 + _rng.nextDouble() * 340.0;
+      final double x = (GameConfig.arenaCenterX + math.cos(angle) * dist)
+          .clamp(140.0, GameConfig.arenaWidth - 140.0);
+      final double y = (GameConfig.arenaCenterY + math.sin(angle) * dist)
+          .clamp(140.0, GameConfig.arenaHeight - 140.0);
+      _spawnBotEntity(
+        position: Vector2(x, y),
+        archetype: initialArchetypes[i],
+      );
     }
 
-    // Sync HUD notifiers immediately after assigning _player.
-    polarityNotifier.value = newPlayer.polarity;
-    shotgunHeldNotifier.value = false;
-    orbCountNotifier.value = newPlayer.orbCount;
-    hasCrownNotifier.value = newPlayer.hasCrown;
-    flipCooldownProgressNotifier.value = 0.0;
-    matchTimeRemainingNotifier.value = _matchTimeRemaining;
-    aliveCountNotifier.value = _countAlive();
-    killFeedNotifier.value = null;
-    matchResultNotifier.value = null;
-    _refreshLeaderboard();
+    return newPlayer;
+  }
+
+  OrbEntity _setupTeam5v5Entities() {
+    // Team Gold: Player + 2 Scavengers + 2 Hunters in bottom-left quadrant.
+    final newPlayer = _createPlayerEntity(
+      startPosition: _randomTeamSpawnPoint(TeamSide.gold),
+      team: TeamSide.gold,
+    );
+
+    const List<BotArchetype> goldBots = [
+      BotArchetype.scavenger,
+      BotArchetype.scavenger,
+      BotArchetype.hunter,
+      BotArchetype.hunter,
+    ];
+    for (final archetype in goldBots) {
+      _spawnBotEntity(
+        position: _randomTeamSpawnPoint(TeamSide.gold),
+        archetype: archetype,
+        team: TeamSide.gold,
+      );
+    }
+
+    // Team Emerald: 2 Scavengers + 3 Hunters in top-right quadrant.
+    const List<BotArchetype> emeraldBots = [
+      BotArchetype.scavenger,
+      BotArchetype.scavenger,
+      BotArchetype.hunter,
+      BotArchetype.hunter,
+      BotArchetype.hunter,
+    ];
+    for (final archetype in emeraldBots) {
+      _spawnBotEntity(
+        position: _randomTeamSpawnPoint(TeamSide.emerald),
+        archetype: archetype,
+        team: TeamSide.emerald,
+      );
+    }
+
+    return newPlayer;
+  }
+
+  Vector2 _randomTeamSpawnPoint(TeamSide team) {
+    final double minX = team == TeamSide.gold ? 320.0 : 1680.0;
+    final double minY = team == TeamSide.gold ? 1680.0 : 320.0;
+    const double span = 400.0;
+    const double minSepSq = 105.0 * 105.0;
+
+    Vector2 candidate = Vector2(
+      minX + _rng.nextDouble() * span,
+      minY + _rng.nextDouble() * span,
+    );
+    for (int attempt = 0; attempt < 10; attempt++) {
+      final double x = minX + _rng.nextDouble() * span;
+      final double y = minY + _rng.nextDouble() * span;
+      bool clear = true;
+      for (final e in _entities) {
+        if (!e.isAlive) continue;
+        final double dx = e.position.x - x;
+        final double dy = e.position.y - y;
+        if (dx * dx + dy * dy < minSepSq) {
+          clear = false;
+          break;
+        }
+      }
+      candidate.setValues(x, y);
+      if (clear) break;
+    }
+    return candidate;
+  }
+
+  Vector2 _pickSurvivalBotSpawn({double minDistFromPlayer = 550.0}) {
+    final p = _player;
+    final double px = p?.position.x ?? GameConfig.arenaCenterX;
+    final double py = p?.position.y ?? GameConfig.arenaCenterY;
+    final double minDistSq = minDistFromPlayer * minDistFromPlayer;
+
+    for (int attempt = 0; attempt < 16; attempt++) {
+      final double x = 140.0 + _rng.nextDouble() * (GameConfig.arenaWidth - 280.0);
+      final double y =
+          140.0 + _rng.nextDouble() * (GameConfig.arenaHeight - 280.0);
+      final double dx = x - px;
+      final double dy = y - py;
+      if (dx * dx + dy * dy >= minDistSq) {
+        return Vector2(x, y);
+      }
+    }
+
+    // Fallback: spawn opposite the player relative to arena center.
+    final double awayAngle = math.atan2(
+      GameConfig.arenaCenterY - py,
+      GameConfig.arenaCenterX - px,
+    );
+    final double jitter = awayAngle + (_rng.nextDouble() - 0.5) * 0.9;
+    final double fx = (px + math.cos(jitter) * (minDistFromPlayer + 140.0))
+        .clamp(140.0, GameConfig.arenaWidth - 140.0);
+    final double fy = (py + math.sin(jitter) * (minDistFromPlayer + 140.0))
+        .clamp(140.0, GameConfig.arenaHeight - 140.0);
+    return Vector2(fx, fy);
   }
 
   /// Starts a fresh match from the menu, pause modal, or results screen.
@@ -506,7 +765,8 @@ class OrbitClashGame extends FlameGame {
     _clearWorldObjects();
     _clearCameraShake();
 
-    _dangerZone?.isActive = true;
+    _activeMode = storage.selectedMode;
+    activeModeNotifier.value = _activeMode;
     _setupMatchEntities();
     _gameState = GameState.playing;
     gameStateNotifier.value = GameState.playing;
@@ -703,15 +963,26 @@ class OrbitClashGame extends FlameGame {
       return;
     }
 
-    // 1. Update match countdown timer (notify UI only when displayed second changes).
-    _matchTimeRemaining = math.max(0.0, _matchTimeRemaining - dt);
-    final int displaySeconds = _matchTimeRemaining.ceil();
-    if (displaySeconds != _lastReportedSeconds) {
-      _lastReportedSeconds = displaySeconds;
-      matchTimeRemainingNotifier.value = _matchTimeRemaining;
+    final cfg = gameModeConfig(_activeMode);
+
+    // 1. Update match timer (countdown for BR/5v5; count-up & waves for Survival).
+    if (cfg.hasCountdownTimer) {
+      _matchTimeRemaining = math.max(0.0, _matchTimeRemaining - dt);
+      final int displaySeconds = _matchTimeRemaining.ceil();
+      if (displaySeconds != _lastReportedSeconds) {
+        _lastReportedSeconds = displaySeconds;
+        matchTimeRemainingNotifier.value = _matchTimeRemaining;
+      }
+    } else if (_activeMode == GameMode.survival) {
+      _updateSurvivalDirector(dt);
     }
 
-    // 2. Drive all 15 AI bots.
+    // 1b. Update 5v5 respawn timers cleanly before driving bots / collisions.
+    if (cfg.allowRespawn) {
+      _updateRespawnTimers(dt, cfg);
+    }
+
+    // 2. Drive all active AI bots.
     for (final bot in _botControllers) {
       bot.update(
         dt,
@@ -721,16 +992,21 @@ class OrbitClashGame extends FlameGame {
       );
     }
 
-    // 3. Apply shrinking Danger Zone drain (1 orb/s; eliminated at 0 orbs).
-    _updateDangerZoneDamage(dt);
+    // 3. Apply shrinking Danger Zone drain (only when zone is active).
+    if (zone.isActive) {
+      _updateDangerZoneDamage(dt);
+      _flushPendingBotRemovals();
+    }
 
-    // 4. Replenish loose orbs up to 70 (keeping them inside the safe zone).
+    // 4. Replenish loose orbs up to 70 (inside safe zone if active).
     _updateLooseOrbReplenish(dt);
 
     // 5. Resolve collisions.
     _resolveLooseOrbInteractions(dt);
     _resolveEntityPairInteractions();
+    _flushPendingBotRemovals();
     _resolveProjectileCollisions();
+    _flushPendingBotRemovals();
 
     // Remove only orbs/projectiles actually collected, deactivated, or removed
     // from the component tree. Do NOT check `!isMounted`, because Flame mounts
@@ -749,7 +1025,9 @@ class OrbitClashGame extends FlameGame {
       _refreshLeaderboard();
     }
 
-    final double progress = currentPlayer.flipCooldownRemaining / GameConfig.flipCooldown;
+    final double progress = currentPlayer.isAlive
+        ? (currentPlayer.flipCooldownRemaining / GameConfig.flipCooldown)
+        : 0.0;
     final double clampedProgress = progress.clamp(0.0, 1.0);
     if ((clampedProgress - _lastReportedCooldown).abs() > 0.05 ||
         (clampedProgress == 0.0 && _lastReportedCooldown != 0.0)) {
@@ -759,6 +1037,136 @@ class OrbitClashGame extends FlameGame {
 
     // Apply decaying camera shake AFTER FollowBehavior updated viewfinder.
     _applyCameraShake(dt);
+  }
+
+  void _updateSurvivalDirector(double dt) {
+    _survivalElapsed += dt;
+    final int wholeSecond = _survivalElapsed.floor();
+    if (wholeSecond != _lastReportedSurvivalSecond) {
+      _lastReportedSurvivalSecond = wholeSecond;
+      survivalElapsedNotifier.value = _survivalElapsed;
+    }
+
+    final int bonusTick = _survivalElapsed ~/ 2;
+    if (bonusTick != _lastSurvivalBonusTick) {
+      _lastSurvivalBonusTick = bonusTick;
+      _syncSurvivalScoreBonuses();
+    }
+
+    // Escalate wave every 25s.
+    final int newWave = 1 + (_survivalElapsed ~/ 25.0);
+    if (newWave > _survivalWave) {
+      _survivalWave = newWave;
+      survivalWaveNotifier.value = _survivalWave;
+      _postKillFeed(
+        'WAVE $_survivalWave — ESCALATING!',
+        accentColor: GameMode.survival.accentColor,
+      );
+    }
+
+    // Periodically top up active bots up to min(12, 6 + wave).
+    final int targetBots = math.min(
+      gameModeConfig(GameMode.survival).maxActiveBots,
+      6 + _survivalWave,
+    );
+    if (_botControllers.length < targetBots) {
+      _survivalSpawnTimer += dt;
+      if (_survivalSpawnTimer >= 2.0) {
+        _survivalSpawnTimer = 0.0;
+        final double hunterChance =
+            (0.35 + (_survivalWave - 1) * 0.10).clamp(0.35, 0.80);
+        final archetype = _rng.nextDouble() < hunterChance
+            ? BotArchetype.hunter
+            : BotArchetype.scavenger;
+        _spawnBotEntity(
+          position: _pickSurvivalBotSpawn(minDistFromPlayer: 550.0),
+          archetype: archetype,
+        );
+        aliveCountNotifier.value = _countAlive();
+      }
+    } else {
+      _survivalSpawnTimer = 0.0;
+    }
+
+    // Spawn a Crowned Boss Giant every 45s (max 2 bosses alive simultaneously).
+    _survivalBossTimer += dt;
+    if (_survivalBossTimer >= 45.0) {
+      _survivalBossTimer -= 45.0;
+      int activeBosses = 0;
+      for (final e in _entities) {
+        if (e.isAlive && e.isBoss) activeBosses++;
+      }
+      if (activeBosses < 2) {
+        final boss = _spawnBotEntity(
+          position: _pickSurvivalBotSpawn(minDistFromPlayer: 560.0),
+          archetype: BotArchetype.boss,
+          hasCrown: true,
+        );
+        _postKillFeed(
+          'BOSS INCOMING: ${boss.name}!',
+          accentColor: const Color(0xFFFFD54F),
+          isCrownEvent: true,
+        );
+        aliveCountNotifier.value = _countAlive();
+      }
+    }
+  }
+
+  void _syncSurvivalScoreBonuses() {
+    if (_activeMode != GameMode.survival) return;
+    final int timeBonus = _survivalElapsed ~/ 2;
+    for (final e in _entities) {
+      if (!e.isAlive) continue;
+      e.bonusScore = e.knockouts * 9 + timeBonus;
+      e.syncPeakScore();
+    }
+  }
+
+  void _flushPendingBotRemovals() {
+    if (_pendingBotRemovals.isEmpty) return;
+    for (final bot in _pendingBotRemovals) {
+      _entities.remove(bot);
+      _botControllers.removeWhere((c) => identical(c.entity, bot));
+      bot.removeFromParent();
+    }
+    _pendingBotRemovals.clear();
+  }
+
+  void _updateRespawnTimers(double dt, GameModeConfig cfg) {
+    for (final entity in _entities) {
+      if (entity.isAlive || entity.respawnTimer <= 0.0) continue;
+
+      entity.respawnTimer = math.max(0.0, entity.respawnTimer - dt);
+      final bool isPlayer = identical(entity, _player);
+
+      if (entity.respawnTimer <= 0.0) {
+        final team = entity.team ?? TeamSide.gold;
+        final pos = _randomTeamSpawnPoint(team);
+        final int startOrbs = isPlayer
+            ? storage.startingOrbs
+            : GameConfig.playerStartingOrbs;
+        entity.reviveAt(
+          pos,
+          startingOrbs: startOrbs,
+          immunity: GameConfig.spawnImmunityDuration,
+        );
+        if (isPlayer) {
+          _lastReportedRespawnTenths = 0;
+          playerRespawnTimerNotifier.value = 0.0;
+          polarityNotifier.value = entity.polarity;
+          orbCountNotifier.value = entity.orbCount;
+          flipCooldownProgressNotifier.value = 0.0;
+          camera.follow(entity, snap: true);
+        }
+        aliveCountNotifier.value = _countAlive();
+      } else if (isPlayer) {
+        final int tenths = (entity.respawnTimer * 10.0).ceil();
+        if (tenths != _lastReportedRespawnTenths) {
+          _lastReportedRespawnTenths = tenths;
+          playerRespawnTimerNotifier.value = entity.respawnTimer;
+        }
+      }
+    }
   }
 
   void _updateMenuBackdrop(double dt) {
@@ -844,40 +1252,94 @@ class OrbitClashGame extends FlameGame {
     aliveCountNotifier.value = alive;
 
     final currentPlayer = _player;
-    if (currentPlayer == null || !currentPlayer.isAlive) {
-      // Handled inside _eliminateEntity.
-      return;
-    }
+    if (currentPlayer == null) return;
 
-    // Last survivor standing!
-    if (alive <= 1) {
-      _finishWithResult(
-        _buildFrozenResult(
-          player: currentPlayer,
-          finalRank: 1,
-          isVictory: true,
-          wonByLastStanding: true,
-          timerExpired: false,
-        ),
-      );
-      return;
-    }
+    switch (_activeMode) {
+      case GameMode.battleRoyale:
+        if (!currentPlayer.isAlive) {
+          // Handled inside eliminateEntity.
+          return;
+        }
+        // Last survivor standing!
+        if (alive <= 1) {
+          _finishWithResult(
+            _buildFrozenResult(
+              player: currentPlayer,
+              finalRank: 1,
+              isVictory: true,
+              wonByLastStanding: true,
+              timerExpired: false,
+            ),
+          );
+          return;
+        }
+        // Timer expired: rank surviving competitors by score (orbs + knockouts).
+        if (_matchTimeRemaining <= 0.0) {
+          final ranked = _entities.where((e) => e.isAlive).toList()
+            ..sort(_compareEntities);
+          final int playerRank = ranked.indexOf(currentPlayer) + 1;
+          _finishWithResult(
+            _buildFrozenResult(
+              player: currentPlayer,
+              finalRank: playerRank,
+              isVictory: playerRank == 1,
+              wonByLastStanding: false,
+              timerExpired: true,
+            ),
+          );
+        }
 
-    // Timer expired: rank surviving competitors by score (orbs + knockouts).
-    if (_matchTimeRemaining <= 0.0) {
-      final ranked = _entities.where((e) => e.isAlive).toList()
-        ..sort(_compareEntities);
-      final int playerRank = ranked.indexOf(currentPlayer) + 1;
-      _finishWithResult(
-        _buildFrozenResult(
-          player: currentPlayer,
-          finalRank: playerRank,
-          isVictory: playerRank == 1,
-          wonByLastStanding: false,
-          timerExpired: true,
-        ),
-      );
+      case GameMode.survival:
+        // Ends only when the player is eliminated (handled in eliminateEntity).
+        return;
+
+      case GameMode.team5v5:
+        final cfg = gameModeConfig(GameMode.team5v5);
+        if (_teamGoldKos >= cfg.targetTeamKos) {
+          _finishTeamMatch(goldWins: true, timerExpired: false);
+          return;
+        }
+        if (_teamEmeraldKos >= cfg.targetTeamKos) {
+          _finishTeamMatch(goldWins: false, timerExpired: false);
+          return;
+        }
+        if (_matchTimeRemaining <= 0.0) {
+          final bool goldWins;
+          if (_teamGoldKos != _teamEmeraldKos) {
+            goldWins = _teamGoldKos > _teamEmeraldKos;
+          } else {
+            int goldOrbs = 0;
+            int emeraldOrbs = 0;
+            for (final e in _entities) {
+              if (!e.isAlive) continue;
+              if (e.team == TeamSide.gold) {
+                goldOrbs += e.orbCount;
+              } else if (e.team == TeamSide.emerald) {
+                emeraldOrbs += e.orbCount;
+              }
+            }
+            goldWins = goldOrbs >= emeraldOrbs;
+          }
+          _finishTeamMatch(goldWins: goldWins, timerExpired: true);
+        }
     }
+  }
+
+  void _finishTeamMatch({
+    required bool goldWins,
+    required bool timerExpired,
+  }) {
+    final currentPlayer = _player;
+    if (currentPlayer == null) return;
+    _finishWithResult(
+      _buildFrozenResult(
+        player: currentPlayer,
+        finalRank: goldWins ? 1 : 2,
+        isVictory: goldWins,
+        wonByLastStanding: false,
+        timerExpired: timerExpired,
+      ),
+    );
   }
 
   MatchResult _buildFrozenResult({
@@ -887,24 +1349,66 @@ class OrbitClashGame extends FlameGame {
     required bool wonByLastStanding,
     required bool timerExpired,
   }) {
+    if (_activeMode == GameMode.survival) {
+      _syncSurvivalScoreBonuses();
+    }
     player.syncPeakScore();
-    final int prevHighScore = storage.highScore;
-    final int prevBestRank = storage.bestRank;
+
+    final double timeSurvived = switch (_activeMode) {
+      GameMode.battleRoyale => player.survivalTime,
+      GameMode.survival => _survivalElapsed,
+      GameMode.team5v5 =>
+        (gameModeConfig(GameMode.team5v5).matchDuration - _matchTimeRemaining)
+            .clamp(0.0, gameModeConfig(GameMode.team5v5).matchDuration),
+    };
+
+    final int prevHighScore = switch (_activeMode) {
+      GameMode.battleRoyale => storage.highScore,
+      GameMode.survival => storage.survivalHighScore,
+      GameMode.team5v5 => storage.team5v5HighScore,
+    };
     final bool isNewBest = player.peakScore > prevHighScore;
     final int updatedHighScore = isNewBest ? player.peakScore : prevHighScore;
+
+    final int prevBestRank =
+        _activeMode == GameMode.battleRoyale ? storage.bestRank : 0;
     final bool isNewBestRank =
-        finalRank > 0 && (prevBestRank == 0 || finalRank < prevBestRank);
+        _activeMode == GameMode.battleRoyale &&
+        finalRank > 0 &&
+        (prevBestRank == 0 || finalRank < prevBestRank);
     final int updatedBestRank = isNewBestRank ? finalRank : prevBestRank;
 
-    final int placementCoins = GameConfig.placementCoinReward(finalRank);
-    final int koCoins = player.knockouts * GameConfig.coinsPerKo;
+    final int placementCoins;
+    final int koCoins;
+    switch (_activeMode) {
+      case GameMode.battleRoyale:
+        placementCoins = GameConfig.placementCoinReward(finalRank);
+        koCoins = player.knockouts * GameConfig.coinsPerKo;
+      case GameMode.survival:
+        placementCoins = (timeSurvived ~/ 2).clamp(10, 200);
+        koCoins = player.knockouts * 15;
+      case GameMode.team5v5:
+        placementCoins = isVictory ? 90 : 30;
+        koCoins = player.knockouts * 12;
+    }
     final int totalCoinsEarned = placementCoins + koCoins;
+
+    final int? waveReached =
+        _activeMode == GameMode.survival ? _survivalWave : null;
+    final int? goldKos =
+        _activeMode == GameMode.team5v5 ? _teamGoldKos : null;
+    final int? emeraldKos =
+        _activeMode == GameMode.team5v5 ? _teamEmeraldKos : null;
 
     unawaited(
       storage.recordMatchResult(
+        mode: _activeMode,
         peakScore: player.peakScore,
         finalRank: finalRank,
         coinsEarned: totalCoinsEarned,
+        waveReached: waveReached,
+        timeSurvived: timeSurvived,
+        isVictory: isVictory,
       ),
     );
 
@@ -919,10 +1423,14 @@ class OrbitClashGame extends FlameGame {
       bestRank: updatedBestRank,
       isNewBestRank: isNewBestRank,
       knockouts: player.knockouts,
-      timeSurvived: player.survivalTime,
+      timeSurvived: timeSurvived,
       placementCoins: placementCoins,
       koCoins: koCoins,
       totalCoinsEarned: totalCoinsEarned,
+      mode: _activeMode,
+      waveReached: waveReached,
+      teamGoldKos: goldKos,
+      teamEmeraldKos: emeraldKos,
     );
   }
 
@@ -1021,11 +1529,13 @@ class OrbitClashGame extends FlameGame {
     if (zone == null) return;
 
     // Reclaim loose orbs left far outside the shrinking Danger Zone (sqrt-free).
-    for (final orb in _looseOrbs) {
-      if (orb.isCollected || orb.isRemoved) continue;
-      if (zone.isOutsideWithMargin(orb.position.x, orb.position.y, -140.0)) {
-        orb.isCollected = true;
-        orb.removeFromParent();
+    if (zone.isActive) {
+      for (final orb in _looseOrbs) {
+        if (orb.isCollected || orb.isRemoved) continue;
+        if (zone.isOutsideWithMargin(orb.position.x, orb.position.y, -140.0)) {
+          orb.isCollected = true;
+          orb.removeFromParent();
+        }
       }
     }
 
@@ -1054,7 +1564,7 @@ class OrbitClashGame extends FlameGame {
           : (magentaCount < cyanCount
                 ? Polarity.magenta
                 : (_rng.nextBool() ? Polarity.cyan : Polarity.magenta));
-      _spawnLooseOrbAtRandom(spawnPolarity, insideSafeZone: true);
+      _spawnLooseOrbAtRandom(spawnPolarity, insideSafeZone: zone.isActive);
     }
   }
 
@@ -1196,11 +1706,13 @@ class OrbitClashGame extends FlameGame {
 
         final bool opposite = a.polarity != b.polarity;
         final bool eitherImmune = a.isImmune || b.isImmune;
+        final bool sameTeam = a.isTeammateOf(b);
         bool knockedOut = false;
 
-        // While either entity has spawn immunity, skip all offensive clashes,
-        // steals, knockbacks, and KOs (keep soft core separation below).
-        if (!eitherImmune) {
+        // While either entity has spawn immunity or shares a team, skip all
+        // offensive clashes, steals, knockbacks, and KOs (keep soft core
+        // separation below).
+        if (!eitherImmune && !sameTeam) {
           // 1. Ring Orb vs. Enemy Ring Orb.
           for (int oi = 0; oi < a.orbitingOrbs.length; oi++) {
             final orbA = a.orbitingOrbs[oi];
@@ -1360,6 +1872,10 @@ class OrbitClashGame extends FlameGame {
 
       for (final target in _entities) {
         if (!target.isAlive || target.id == proj.ownerId || target.isImmune) {
+          continue;
+        }
+        // Skip friendly fire using snapshot ownerTeam (works even if owner is respawning).
+        if (proj.ownerTeam != null && proj.ownerTeam == target.team) {
           continue;
         }
 
@@ -1531,30 +2047,51 @@ class OrbitClashGame extends FlameGame {
     final Color secondary = victim.polarity.opposite.color;
     final bool hadCrown = victim.hasCrown;
     final bool wasBoss = victim.isBoss;
+    final cfg = gameModeConfig(_activeMode);
     // victim.isAlive is already false, so alive + 1 is victim's exact placement.
-    final int rank = _countAlive() + 1;
+    final int rank = cfg.allowRespawn ? 0 : (_countAlive() + 1);
 
-    final OrbEntity? killer =
+    OrbEntity? killer =
         (directKiller != null && directKiller.id != victim.id)
         ? directKiller
         : (victim.lastHitTimer > 0 && victim.lastHitBy?.id != victim.id
               ? victim.lastHitBy
               : null);
+    if (killer != null && victim.isTeammateOf(killer)) {
+      killer = null;
+    }
     final bool byZoneKnock = directKiller == null && killer != null;
 
     // Apply killer credit, happy/smug eyes, and peakScore BEFORE freezing MatchResult.
     if (killer != null) {
       killer.knockouts += 1;
+      if (_activeMode == GameMode.survival) {
+        killer.bonusScore = killer.knockouts * 9 + (_survivalElapsed ~/ 2);
+      }
       killer.triggerHappyEyes(duration: 1.2);
       killer.syncPeakScore();
     }
 
+    // Track team KO counters in 5v5.
+    if (cfg.isTeamMode && victim.team != null) {
+      final TeamSide scoringTeam = killer?.team ?? victim.team!.opposite;
+      if (scoringTeam == TeamSide.gold) {
+        _teamGoldKos += 1;
+        teamGoldKosNotifier.value = _teamGoldKos;
+      } else {
+        _teamEmeraldKos += 1;
+        teamEmeraldKosNotifier.value = _teamEmeraldKos;
+      }
+    }
+
     // Freeze the player's MatchResult snapshot BEFORE clearing orbitingOrbs,
     // spawning explosion orbs, or recalculating the live leaderboard.
+    // In 5v5 (allowRespawn), player death triggers a respawn instead of ending the match.
     final currentPlayer = _player;
     final bool isPlayerEliminated =
         currentPlayer != null && victim.id == currentPlayer.id;
-    final MatchResult? frozenPlayerResult = isPlayerEliminated
+    final MatchResult? frozenPlayerResult =
+        (isPlayerEliminated && !cfg.allowRespawn)
         ? _buildFrozenResult(
             player: currentPlayer,
             finalRank: rank,
@@ -1565,6 +2102,18 @@ class OrbitClashGame extends FlameGame {
         : null;
 
     victim.eliminate(rank: rank);
+
+    if (cfg.allowRespawn) {
+      victim.respawnTimer = cfg.respawnDelay;
+      if (isPlayerEliminated) {
+        _lastReportedRespawnTenths = (cfg.respawnDelay * 10.0).ceil();
+        playerRespawnTimerNotifier.value = cfg.respawnDelay;
+      }
+    } else if (_activeMode == GameMode.survival && victim.isBot) {
+      // Queue eliminated Survival bot for immediate removal from _entities,
+      // _botControllers, and world right after the active loop completes.
+      _pendingBotRemovals.add(victim);
+    }
 
     // Transfer Crown buff (+15% speed) to killer if victim held a Crown.
     bool transferredCrown = false;
@@ -1587,10 +2136,12 @@ class OrbitClashGame extends FlameGame {
       );
     }
 
-    // Drop 14 loose orbs for Boss Giants, 8 for regular cores.
-    final int dropCount = wasBoss
-        ? GameConfig.bossKnockoutLooseOrbCount
-        : GameConfig.knockoutLooseOrbCount;
+    // Drop 14 loose orbs for Boss Giants, 5 in 5v5, and 8 for regular BR/Survival cores.
+    final int dropCount = cfg.isTeamMode
+        ? 5
+        : (wasBoss
+              ? GameConfig.bossKnockoutLooseOrbCount
+              : GameConfig.knockoutLooseOrbCount);
     _spawnBurstLooseOrbs(x, y, dropCount);
 
     world.add(
@@ -1702,6 +2253,15 @@ class OrbitClashGame extends FlameGame {
       hasCrownNotifier.value = false;
       shotgunHeldNotifier.value = false;
       _finishWithResult(frozenPlayerResult);
+    } else if (isPlayerEliminated && cfg.allowRespawn) {
+      hasCrownNotifier.value = false;
+      shotgunHeldNotifier.value = false;
+    } else if (cfg.isTeamMode && _phase == MatchPhase.playing) {
+      if (_teamGoldKos >= cfg.targetTeamKos) {
+        _finishTeamMatch(goldWins: true, timerExpired: false);
+      } else if (_teamEmeraldKos >= cfg.targetTeamKos) {
+        _finishTeamMatch(goldWins: false, timerExpired: false);
+      }
     }
   }
 
@@ -1763,7 +2323,8 @@ class OrbitClashGame extends FlameGame {
     if (!isLoaded ||
         _gameState != GameState.playing ||
         _phase != MatchPhase.playing ||
-        currentPlayer == null) {
+        currentPlayer == null ||
+        !currentPlayer.isAlive) {
       return;
     }
     currentPlayer.setMoveInput(x, y);
@@ -1775,7 +2336,8 @@ class OrbitClashGame extends FlameGame {
     if (!isLoaded ||
         _gameState != GameState.playing ||
         _phase != MatchPhase.playing ||
-        currentPlayer == null) {
+        currentPlayer == null ||
+        !currentPlayer.isAlive) {
       return;
     }
     if (currentPlayer.tryFlipPolarity()) {
@@ -1793,7 +2355,8 @@ class OrbitClashGame extends FlameGame {
     if (!isLoaded ||
         _gameState != GameState.playing ||
         _phase != MatchPhase.playing ||
-        currentPlayer == null) {
+        currentPlayer == null ||
+        !currentPlayer.isAlive) {
       return;
     }
     currentPlayer.setShotgunCharging(held);
@@ -1805,6 +2368,7 @@ class OrbitClashGame extends FlameGame {
   @override
   void onRemove() {
     storage.removeListener(_onStorageChanged);
+    activeModeNotifier.dispose();
     gameStateNotifier.dispose();
     shopTabNotifier.dispose();
     polarityNotifier.dispose();
@@ -1814,6 +2378,11 @@ class OrbitClashGame extends FlameGame {
     flipCooldownProgressNotifier.dispose();
     matchTimeRemainingNotifier.dispose();
     aliveCountNotifier.dispose();
+    survivalWaveNotifier.dispose();
+    survivalElapsedNotifier.dispose();
+    teamGoldKosNotifier.dispose();
+    teamEmeraldKosNotifier.dispose();
+    playerRespawnTimerNotifier.dispose();
     leaderboardNotifier.dispose();
     killFeedNotifier.dispose();
     matchResultNotifier.dispose();

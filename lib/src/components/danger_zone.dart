@@ -13,6 +13,7 @@ class DangerZone extends Component {
   DangerZone() : super(priority: 20);
 
   bool isActive = true;
+  double _duration = GameConfig.matchDuration;
   double _elapsed = 0.0;
   double _pulseTime = 0.0;
   double currentRadius = GameConfig.zoneStartRadius;
@@ -72,16 +73,19 @@ class DangerZone extends Component {
 
   /// Progress from 0.0 (start) to 1.0 (fully shrunk).
   double get shrinkProgress =>
-      (_elapsed / GameConfig.matchDuration).clamp(0.0, 1.0);
+      _duration <= 0.0 ? 0.0 : (_elapsed / _duration).clamp(0.0, 1.0);
 
-  /// Resets the danger zone back to full arena size.
-  void reset() {
+  /// Resets the danger zone back to full arena size using [duration] (or
+  /// [GameConfig.matchDuration] when omitted).
+  void reset({double? duration}) {
+    _duration = duration ?? GameConfig.matchDuration;
     _elapsed = 0.0;
     currentRadius = GameConfig.zoneStartRadius;
   }
 
   /// Returns true if the world coordinate lies outside the safe circle.
   bool isOutside(double x, double y) {
+    if (!isActive) return false;
     final double dx = x - _centerX;
     final double dy = y - _centerY;
     return (dx * dx + dy * dy) > (currentRadius * currentRadius);
@@ -90,6 +94,7 @@ class DangerZone extends Component {
   /// Allocation-light, sqrt-free check for whether `(x, y)` is outside the
   /// safe circle shrunk by [innerMargin] (positive margin pulls boundary inward).
   bool isOutsideWithMargin(double x, double y, double innerMargin) {
+    if (!isActive) return false;
     final double r = math.max(0.0, currentRadius - innerMargin);
     final double dx = x - _centerX;
     final double dy = y - _centerY;
@@ -105,9 +110,9 @@ class DangerZone extends Component {
 
   @override
   void update(double dt) {
-    if (!isActive) return;
+    if (!isActive || _duration <= 0.0) return;
     _pulseTime += dt;
-    _elapsed = math.min(GameConfig.matchDuration, _elapsed + dt);
+    _elapsed = math.min(_duration, _elapsed + dt);
     final double t = shrinkProgress;
     currentRadius =
         GameConfig.zoneStartRadius +
