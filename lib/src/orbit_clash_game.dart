@@ -134,7 +134,6 @@ class OrbitClashGame extends FlameGame {
   MatchResult? _pendingResult;
 
   double _menuTime = 0.0;
-  double _hitStopTimer = 0.0;
 
   // Deterministic undo-before-super camera shake state so FollowBehavior
   // never drifts or cancels out the tremor.
@@ -319,7 +318,6 @@ class OrbitClashGame extends FlameGame {
     _player = null;
     _phase = MatchPhase.finished;
     _gameState = GameState.menu;
-    _hitStopTimer = 0.0;
     _clearCameraShake();
     gameStateNotifier.value = GameState.menu;
     _dangerZone?.isActive = false;
@@ -506,7 +504,6 @@ class OrbitClashGame extends FlameGame {
     playUiTap();
     resumeEngine();
     _clearWorldObjects();
-    _hitStopTimer = 0.0;
     _clearCameraShake();
 
     _dangerZone?.isActive = true;
@@ -659,16 +656,9 @@ class OrbitClashGame extends FlameGame {
 
   @override
   void update(double dt) {
-    // Undo previously applied tremor before FollowBehavior or hit-stop runs so
-    // the base camera position never drifts or cancels the shake offset.
+    // Undo previously applied tremor before FollowBehavior runs so the base
+    // camera position never drifts or cancels the shake offset.
     _removeAppliedShake();
-
-    // Brief 45ms hit-stop freeze on knockouts involving the player.
-    if (_hitStopTimer > 0.0) {
-      _hitStopTimer = math.max(0.0, _hitStopTimer - dt);
-      _applyCameraShake(dt);
-      return;
-    }
 
     super.update(dt);
 
@@ -1689,8 +1679,8 @@ class OrbitClashGame extends FlameGame {
     aliveCountNotifier.value = _countAlive();
     _refreshLeaderboard();
 
-    // Knockout juice: audio (proximity gated), heavy double-thump haptics,
-    // high-impact world-space shake & 45ms hit-stop.
+    // Knockout juice: audio (proximity gated), heavy double-thump haptics &
+    // high-impact world-space shake at a locked 60 FPS (no hit-stop hitch).
     final bool playerKill = killer != null && identical(killer, _player);
     if (playerKill || isPlayerEliminated) {
       final bool isBossOrPlayerDeath = wasBoss || isPlayerEliminated;
@@ -1699,7 +1689,6 @@ class OrbitClashGame extends FlameGame {
         amplitude: isBossOrPlayerDeath ? 44.0 : 30.0,
         duration: isBossOrPlayerDeath ? 0.42 : 0.28,
       );
-      _hitStopTimer = 0.045;
       haptics.knockout(isBossOrPlayerDeath: isBossOrPlayerDeath);
     } else if (_isNearPlayer(x, y, maxDist: 720.0)) {
       audio.playKnockout(volume: 0.56);

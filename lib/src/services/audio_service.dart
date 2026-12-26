@@ -2,86 +2,75 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'storage_service.dart';
 
 enum _SfxId {
-  orbPickup('orb_pickup'),
-  polarityFlip('polarity_flip'),
-  orbClash('orb_clash'),
-  orbSteal('orb_steal'),
-  shotgunFire('shotgun_fire'),
-  knockout('knockout'),
-  uiTap('ui_tap');
+  orbPickup('orb_pickup', highPriority: false),
+  polarityFlip('polarity_flip', highPriority: true),
+  orbClash('orb_clash', highPriority: false),
+  orbSteal('orb_steal', highPriority: false),
+  shotgunFire('shotgun_fire', highPriority: true),
+  knockout('knockout', highPriority: true),
+  uiTap('ui_tap', highPriority: false);
 
-  const _SfxId(this.fileKey);
+  const _SfxId(this.fileKey, {required this.highPriority});
   final String fileKey;
+  final bool highPriority;
 }
 
 /// Zero-asset synthesized retro arcade audio engine.
 ///
-/// Generates compact 16-bit mono PCM WAV buffers once during [init], writes
-/// them once to `Directory.systemTemp` so Android's `SoundPool` (`AudioPool`)
-/// plays them reliably via `DeviceFileSource`, configures a game
-/// `AudioContext` with `AndroidAudioFocus.none` so rapid SFX never steal focus
-/// from each other, and gracefully falls back to pooled `AudioPlayer`s on
-/// `PlayerMode.mediaPlayer` if `AudioPool` fails on a given device.
+/// Synthesizes all 7 crisp 16-bit mono PCM WAV buffers once during [init],
+/// writes them once to `Directory.systemTemp`, and delegates playback on
+/// Android to a native `SoundPool` running on a dedicated background
+/// `HandlerThread` (`orbit_clash/feedback`) — zero `audioplayers` churn and
+/// zero UI-thread audio stalls.
 class AudioService {
   AudioService({required this.storage});
 
   final StorageService storage;
 
+  static const MethodChannel _channel = MethodChannel('orbit_clash/feedback');
   static const int _sampleRate = 22050;
+
+  // Per-sound throttles (ms).
   static const int _pickupThrottleMs = 60;
   static const int _clashThrottleMs = 45;
   static const int _stealThrottleMs = 80;
   static const int _uiTapThrottleMs = 30;
 
-  final Map<_SfxId, AudioPool> _pools = {};
-  final Map<_SfxId, String> _tempPaths = {};
-  final List<AudioPlayer> _fallbackPool = [];
-  int _nextFallbackIndex = 0;
+  // Global burst coalescing: max 2 low-priority SFX inside any 20ms window.
+  // High-priority events (knockout, shotgunFire, polarityFlip) always preempt.
+  static const int _burstWindowMs = 20;
+  static const int _maxBurstCount = 2;
 
   bool _initialized = false;
   bool _disposed = false;
+  bool _nativeReady = false;
 
-  // Playback throttle timestamps (epoch milliseconds).
   int _lastPickupMs = 0;
   int _lastClashMs = 0;
   int _lastStealMs = 0;
   int _lastUiTapMs = 0;
+  int _burstWindowStartMs = 0;
+  int _burstCount = 0;
 
-  static final AudioContext _gameAudioContext = AudioContext(
-    android: const AudioContextAndroid(
-      isSpeakerphoneOn: false,
-      stayAwake: false,
-      contentType: AndroidContentType.sonification,
-      usageType: AndroidUsageType.game,
-      audioFocus: AndroidAudioFocus.none,
-    ),
-    iOS: AudioContextIOS(
-      category: AVAudioSessionCategory.ambient,
-      options: const {AVAudioSessionOptions.mixWithOthers},
-    ),
-  );
+  bool get _isAndroidNative => !kIsWeb && Platform.isAndroid;
 
-  /// Generates all PCM WAV sound effects once, writes them to temp files, and
-  /// preloads low-latency [AudioPool]s (or `mediaPlayer` fallback pool).
+  /// Synthesizes all 7 PCM WAV files once and preloads them into Android's
+  /// background `SoundPool`.
   Future<void> init() async {
     if (_initialized || _disposed) return;
     _initialized = true;
 
-    try {
-      await AudioPlayer.global.setAudioContext(_gameAudioContext);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('AudioService setAudioContext failed: $e');
-      }
+    if (!_isAndroidNative) {
+      // Non-Android / web platforms no-op cleanly without crashing.
+      return;
     }
 
-    // Generate all 7 retro PCM WAV buffers once in memory.
     final Map<_SfxId, Uint8List> buffers = {
       _SfxId.orbPickup: _buildOrbPickup(),
       _SfxId.polarityFlip: _buildPolarityFlip(),
@@ -92,68 +81,30 @@ class AudioService {
       _SfxId.uiTap: _buildUiTap(),
     };
 
-    if (kIsWeb) {
-      // Web has no Directory.systemTemp; silently skip file-backed pools.
-      return;
-    }
-
-    bool anyPoolFailed = false;
     final String tempDirPath = Directory.systemTemp.path;
+    final Map<String, String> soundPaths = {};
 
     for (final entry in buffers.entries) {
       final id = entry.key;
-      final bytes = entry.value;
       final String filePath = '$tempDirPath/orbit_clash_sfx_${id.fileKey}.wav';
-
       try {
-        final file = File(filePath);
-        await file.writeAsBytes(bytes, flush: true);
-        _tempPaths[id] = filePath;
+        await File(filePath).writeAsBytes(entry.value, flush: true);
+        soundPaths[id.fileKey] = filePath;
       } catch (e) {
         if (kDebugMode) {
           debugPrint('AudioService failed writing ${id.fileKey}: $e');
         }
-        anyPoolFailed = true;
-        continue;
-      }
-
-      try {
-        final int maxPlayers = switch (id) {
-          _SfxId.orbPickup || _SfxId.orbClash => 4,
-          _SfxId.shotgunFire || _SfxId.knockout => 3,
-          _ => 2,
-        };
-        final pool = await AudioPool.create(
-          source: DeviceFileSource(filePath),
-          maxPlayers: maxPlayers,
-          minPlayers: 1,
-          audioContext: _gameAudioContext,
-        );
-        _pools[id] = pool;
-      } catch (e) {
-        anyPoolFailed = true;
-        if (kDebugMode) {
-          debugPrint(
-            'AudioService AudioPool failed for ${id.fileKey}, will use mediaPlayer fallback: $e',
-          );
-        }
       }
     }
 
-    // Prepare fallback mediaPlayer pool if any AudioPool failed to preload.
-    if (anyPoolFailed && _tempPaths.isNotEmpty) {
-      for (int i = 0; i < 4; i++) {
-        try {
-          final player = AudioPlayer();
-          await player.setAudioContext(_gameAudioContext);
-          await player.setPlayerMode(PlayerMode.mediaPlayer);
-          await player.setReleaseMode(ReleaseMode.stop);
-          _fallbackPool.add(player);
-        } catch (e) {
-          if (kDebugMode) {
-            debugPrint('AudioService fallback player init failed: $e');
-          }
-        }
+    if (soundPaths.isEmpty) return;
+
+    try {
+      await _channel.invokeMethod<void>('initAudio', soundPaths);
+      _nativeReady = true;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('AudioService initAudio failed: $e');
       }
     }
   }
@@ -163,6 +114,7 @@ class AudioService {
     if (!_canPlay()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastPickupMs < _pickupThrottleMs) return;
+    if (!_allowBurst(_SfxId.orbPickup, now)) return;
     _lastPickupMs = now;
     _fire(_SfxId.orbPickup, volume: 0.65);
   }
@@ -170,6 +122,8 @@ class AudioService {
   /// Snappy frequency sweep for Cyan <-> Magenta polarity flip.
   void playPolarityFlip() {
     if (!_canPlay()) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _allowBurst(_SfxId.polarityFlip, now);
     _fire(_SfxId.polarityFlip, volume: 0.78);
   }
 
@@ -178,6 +132,7 @@ class AudioService {
     if (!_canPlay()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastClashMs < _clashThrottleMs) return;
+    if (!_allowBurst(_SfxId.orbClash, now)) return;
     _lastClashMs = now;
     _fire(_SfxId.orbClash, volume: 0.72);
   }
@@ -187,6 +142,7 @@ class AudioService {
     if (!_canPlay()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastStealMs < _stealThrottleMs) return;
+    if (!_allowBurst(_SfxId.orbSteal, now)) return;
     _lastStealMs = now;
     _fire(_SfxId.orbSteal, volume: 0.78);
   }
@@ -194,12 +150,16 @@ class AudioService {
   /// Punchy low-to-high burst for Ring Shotgun release.
   void playShotgunFire({double volume = 0.92}) {
     if (!_canPlay()) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _allowBurst(_SfxId.shotgunFire, now);
     _fire(_SfxId.shotgunFire, volume: volume);
   }
 
   /// Satisfying bass pop + sparkle chime for entity knockouts.
   void playKnockout({double volume = 1.0}) {
     if (!_canPlay()) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _allowBurst(_SfxId.knockout, now);
     _fire(_SfxId.knockout, volume: volume);
   }
 
@@ -208,88 +168,55 @@ class AudioService {
     if (!_canPlay()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastUiTapMs < _uiTapThrottleMs) return;
+    if (!_allowBurst(_SfxId.uiTap, now)) return;
     _lastUiTapMs = now;
     _fire(_SfxId.uiTap, volume: 0.60);
   }
 
-  bool _canPlay() => !_disposed && storage.sfxEnabled;
+  bool _canPlay() => !_disposed && _nativeReady && storage.sfxEnabled;
+
+  /// Allows up to 2 SFX per 20ms window; high-priority sounds always preempt.
+  bool _allowBurst(_SfxId id, int nowMs) {
+    if (nowMs - _burstWindowStartMs >= _burstWindowMs) {
+      _burstWindowStartMs = nowMs;
+      _burstCount = 0;
+    }
+    if (!id.highPriority && _burstCount >= _maxBurstCount) {
+      return false;
+    }
+    _burstCount += 1;
+    return true;
+  }
 
   void _fire(_SfxId id, {required double volume}) {
     final double clampedVol = volume.clamp(0.0, 1.0);
-    final pool = _pools[id];
-    if (pool != null) {
-      unawaited(_playFromPool(id, pool, clampedVol));
-      return;
-    }
-
-    final path = _tempPaths[id];
-    if (path != null && _fallbackPool.isNotEmpty) {
-      final player = _fallbackPool[_nextFallbackIndex];
-      _nextFallbackIndex = (_nextFallbackIndex + 1) % _fallbackPool.length;
-      unawaited(_playFromFallback(id, player, path, clampedVol));
-    }
+    unawaited(
+      _channel
+          .invokeMethod<void>('playSfx', <String, Object>{
+            'id': id.fileKey,
+            'volume': clampedVol,
+          })
+          .catchError((Object e) {
+            if (kDebugMode) {
+              debugPrint('AudioService playSfx failed for ${id.fileKey}: $e');
+            }
+          }),
+    );
   }
 
-  Future<void> _playFromPool(_SfxId id, AudioPool pool, double volume) async {
-    try {
-      await pool.start(volume: volume);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('AudioService pool.start failed for ${id.fileKey}: $e');
-      }
-      final path = _tempPaths[id];
-      if (path != null && _fallbackPool.isNotEmpty) {
-        final player = _fallbackPool[_nextFallbackIndex];
-        _nextFallbackIndex = (_nextFallbackIndex + 1) % _fallbackPool.length;
-        await _playFromFallback(id, player, path, volume);
-      }
-    }
-  }
-
-  Future<void> _playFromFallback(
-    _SfxId id,
-    AudioPlayer player,
-    String filePath,
-    double volume,
-  ) async {
-    try {
-      await player.stop();
-      await player.setVolume(volume);
-      await player.play(DeviceFileSource(filePath));
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint(
-          'AudioService fallback playback failed for ${id.fileKey}: $e',
-        );
-      }
-    }
-  }
-
-  /// Releases all preloaded [AudioPool] and fallback [AudioPlayer] instances.
+  /// Releases the native background `SoundPool`.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    for (final pool in _pools.values) {
-      try {
-        await pool.dispose();
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('AudioService pool dispose failed: $e');
-        }
+    if (!_nativeReady) return;
+    _nativeReady = false;
+    try {
+      await _channel.invokeMethod<void>('disposeAudio');
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('AudioService disposeAudio failed: $e');
       }
     }
-    _pools.clear();
-
-    for (final player in _fallbackPool) {
-      try {
-        await player.dispose();
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('AudioService fallback dispose failed: $e');
-        }
-      }
-    }
-    _fallbackPool.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -332,8 +259,6 @@ class AudioService {
     byteData.setUint8(39, 0x61); // a
     byteData.setUint32(40, dataSize, Endian.little);
 
-    // Peak-normalize cleanly to ~0.82 so every sound cuts through clearly on
-    // mobile speakers without digital clipping.
     double maxAbs = 0.0;
     for (int i = 0; i < numSamples; i++) {
       final a = samples[i].abs();
