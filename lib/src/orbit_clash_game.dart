@@ -408,6 +408,7 @@ class OrbitClashGame extends FlameGame {
     _gameState = GameState.menu;
     _clearCameraShake();
     gameStateNotifier.value = GameState.menu;
+    audio.playBgm(BgmTrack.menu);
     _dangerZone?.isActive = false;
     _dangerZone?.reset();
     _pendingResult = null;
@@ -799,6 +800,12 @@ class OrbitClashGame extends FlameGame {
     return Vector2(fx, fy);
   }
 
+  BgmTrack _bgmTrackForMode(GameMode mode) => switch (mode) {
+    GameMode.battleRoyale => BgmTrack.battleRoyale,
+    GameMode.survival => BgmTrack.survival,
+    GameMode.team5v5 => BgmTrack.team5v5,
+  };
+
   /// Starts a fresh match from the menu, pause modal, or results screen.
   void startMatch() {
     playUiTap();
@@ -808,6 +815,7 @@ class OrbitClashGame extends FlameGame {
 
     _activeMode = storage.selectedMode;
     activeModeNotifier.value = _activeMode;
+    audio.playBgm(_bgmTrackForMode(_activeMode));
     adService?.onMatchStarted();
     _setupMatchEntities();
     _gameState = GameState.playing;
@@ -850,6 +858,7 @@ class OrbitClashGame extends FlameGame {
 
     _gameState = GameState.paused;
     gameStateNotifier.value = GameState.paused;
+    audio.setBgmDucked(true);
     pauseEngine();
 
     if (!overlays.isActive(GameConfig.pauseOverlayId)) {
@@ -867,6 +876,7 @@ class OrbitClashGame extends FlameGame {
 
     _gameState = GameState.playing;
     gameStateNotifier.value = GameState.playing;
+    audio.setBgmDucked(false);
     resumeEngine();
   }
 
@@ -999,6 +1009,7 @@ class OrbitClashGame extends FlameGame {
         _gameState = GameState.results;
         gameStateNotifier.value = GameState.results;
         matchResultNotifier.value = _pendingResult;
+        audio.setBgmDucked(true);
         _recordCompletedMatchOnce();
         overlays.remove(GameConfig.controlsOverlayId);
         overlays.add(GameConfig.matchEndOverlayId);
@@ -1618,6 +1629,7 @@ class OrbitClashGame extends FlameGame {
     _phase = MatchPhase.playing;
     _gameState = GameState.playing;
     gameStateNotifier.value = GameState.playing;
+    audio.setBgmDucked(false);
     resumeEngine();
   }
 
@@ -1652,6 +1664,7 @@ class OrbitClashGame extends FlameGame {
     _gameState = GameState.results;
     gameStateNotifier.value = GameState.results;
     matchResultNotifier.value = result;
+    audio.setBgmDucked(true);
     _recordCompletedMatchOnce();
     if (!overlays.isActive(GameConfig.matchEndOverlayId)) {
       overlays.add(GameConfig.matchEndOverlayId);
@@ -2554,6 +2567,7 @@ class OrbitClashGame extends FlameGame {
       _player?.cancelShotgunCharge();
       _clearCameraShake();
       _phase = MatchPhase.revivePrompt;
+      audio.setBgmDucked(true);
       overlays.remove(GameConfig.controlsOverlayId);
       if (!overlays.isActive(GameConfig.reviveOverlayId)) {
         overlays.add(GameConfig.reviveOverlayId);

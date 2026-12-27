@@ -46,6 +46,7 @@ class StorageService extends ChangeNotifier {
   static const String _kSupporterTiers = 'supporter_tiers';
 
   static const String _kPlayerName = 'setting_player_name';
+  static const String _kMusicEnabled = 'setting_music_enabled';
   static const String _kSfxEnabled = 'setting_sfx_enabled';
   static const String _kScreenShakeEnabled = 'setting_screen_shake_enabled';
   static const String _kHapticsEnabled = 'setting_haptics_enabled';
@@ -83,6 +84,7 @@ class StorageService extends ChangeNotifier {
   VoidCallback? onSyncableChange;
 
   String _playerName = defaultPlayerName;
+  bool _musicEnabled = true;
   bool _sfxEnabled = true;
   bool _screenShakeEnabled = true;
   bool _hapticsEnabled = true;
@@ -155,6 +157,7 @@ class StorageService extends ChangeNotifier {
 
     final rawName = (_prefs.getString(_kPlayerName) ?? defaultPlayerName).trim();
     _playerName = _sanitizeName(rawName);
+    _musicEnabled = _prefs.getBool(_kMusicEnabled) ?? true;
     _sfxEnabled = _prefs.getBool(_kSfxEnabled) ?? true;
     _screenShakeEnabled = _prefs.getBool(_kScreenShakeEnabled) ?? true;
     _hapticsEnabled = _prefs.getBool(_kHapticsEnabled) ?? true;
@@ -270,6 +273,7 @@ class StorageService extends ChangeNotifier {
 
   // --- Settings Getters ---
   String get playerName => _playerName;
+  bool get musicEnabled => _musicEnabled;
   bool get sfxEnabled => _sfxEnabled;
   bool get screenShakeEnabled => _screenShakeEnabled;
   bool get hapticsEnabled => _hapticsEnabled;
@@ -413,6 +417,13 @@ class StorageService extends ChangeNotifier {
     await _prefs.setString(_kPlayerName, _playerName);
     notifyListeners();
     onSyncableChange?.call();
+  }
+
+  Future<void> setMusicEnabled(bool value) async {
+    if (value == _musicEnabled) return;
+    _musicEnabled = value;
+    await _prefs.setBool(_kMusicEnabled, _musicEnabled);
+    notifyListeners();
   }
 
   Future<void> setSfxEnabled(bool value) async {

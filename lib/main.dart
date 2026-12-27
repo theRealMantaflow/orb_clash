@@ -97,7 +97,8 @@ class OrbitClashApp extends StatefulWidget {
   State<OrbitClashApp> createState() => _OrbitClashAppState();
 }
 
-class _OrbitClashAppState extends State<OrbitClashApp> {
+class _OrbitClashAppState extends State<OrbitClashApp>
+    with WidgetsBindingObserver {
   late final OrbitClashGame _game = OrbitClashGame(
     storage: widget.storage,
     audio: widget.audio,
@@ -108,7 +109,27 @@ class _OrbitClashAppState extends State<OrbitClashApp> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        widget.audio.setAppBackgrounded(true);
+      case AppLifecycleState.resumed:
+        widget.audio.setAppBackgrounded(false);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.storage.onSyncableChange = null;
     widget.supportService.dispose();
     widget.adService.dispose();

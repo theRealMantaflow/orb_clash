@@ -417,12 +417,24 @@ class _SettingsOverlayState extends State<SettingsOverlay> {
 
                 const SizedBox(width: 16),
 
-                // Right column: 4 switches + Cloud Save card
+                // Right column: 5 switches + Cloud Save card
                 Expanded(
                   flex: 6,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      _SettingSwitchRow(
+                        icon: Icons.music_note_rounded,
+                        label: 'Background Music',
+                        subtitle: 'Dynamic neon tracks per mode',
+                        value: storage.musicEnabled,
+                        accent: GameConfig.neonMagenta,
+                        onChanged: (v) {
+                          storage.setMusicEnabled(v);
+                          widget.game.playUiTap();
+                        },
+                      ),
+                      const SizedBox(height: 5),
                       _SettingSwitchRow(
                         icon: Icons.volume_up_rounded,
                         label: 'Sound Effects',

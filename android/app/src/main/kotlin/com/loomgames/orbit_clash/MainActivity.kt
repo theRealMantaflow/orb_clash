@@ -3,6 +3,7 @@ package com.loomgames.orbit_clash
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.Build
 import android.os.Handler
@@ -30,6 +31,17 @@ class MainActivity : FlutterActivity() {
     private var soundPool: SoundPool? = null
     private val soundIds = HashMap<String, Int>()
     private val loadedSoundIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    // Background music state (strictly accessed on feedbackThread only).
+    private val bgmPaths = HashMap<String, String>()
+    private var mediaPlayer: MediaPlayer? = null
+    private var currentBgmTrackId: String? = null
+    private var pendingBgmTrackId: String? = null
+    private var currentBgmVolume: Float = 0.0f
+    private var targetBgmVolume: Float = 0.0f
+    private var bgmShouldBePlaying: Boolean = false
+    private var audioPaused: Boolean = false
+    private var activeFadeRunnable: Runnable? = null
 
     private var vibratorInitialized = false
     private var vibrator: Vibrator? = null
@@ -71,6 +83,34 @@ class MainActivity : FlutterActivity() {
                 handler.post { initAudioOnBackground(paths) }
             }
 
+            "initBgm" -> {
+                val rawMap = call.arguments as? Map<*, *> ?: return
+                val paths = HashMap<String, String>(rawMap.size)
+                for ((k, v) in rawMap) {
+                    if (k is String && v is String) {
+                        paths[k] = v
+                    }
+                }
+                handler.post { initBgmOnBackground(paths) }
+            }
+
+            "playBgm" -> {
+                val id = call.argument<String>("id") ?: return
+                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.34f)
+                    .coerceIn(0.0f, 1.0f)
+                handler.post { playBgmOnBackground(id, volume) }
+            }
+
+            "setBgmVolume" -> {
+                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.34f)
+                    .coerceIn(0.0f, 1.0f)
+                handler.post { setBgmVolumeOnBackground(volume) }
+            }
+
+            "stopBgm" -> {
+                handler.post { stopBgmOnBackground() }
+            }
+
             "playSfx" -> {
                 val id = call.argument<String>("id") ?: return
                 val volume = (call.argument<Number>("volume")?.toFloat() ?: 1.0f)
@@ -103,15 +143,18 @@ class MainActivity : FlutterActivity() {
             }
 
             "pauseAudio" -> {
-                handler.post { pauseSoundPoolOnBackground() }
+                handler.post { pauseAudioOnBackground() }
             }
 
             "resumeAudio" -> {
-                handler.post { resumeSoundPoolOnBackground() }
+                handler.post { resumeAudioOnBackground() }
             }
 
             "disposeAudio" -> {
-                handler.post { releaseSoundPoolOnBackground() }
+                handler.post {
+                    releaseBgmOnBackground()
+                    releaseSoundPoolOnBackground()
+                }
             }
         }
     }
@@ -172,7 +215,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun pauseSoundPoolOnBackground() {
+    private fun pauseAudioOnBackground() {
+        audioPaused = true
+        cancelBgmFade()
         try {
             soundPool?.autoPause()
         } catch (t: Throwable) {
@@ -180,9 +225,30 @@ class MainActivity : FlutterActivity() {
                 Log.w(TAG, "SoundPool autoPause failed: ${t.message}")
             }
         }
+        val pendingId = pendingBgmTrackId
+        if (pendingId != null) {
+            // Finalize pending track switch so resume starts the requested track cleanly.
+            releaseMediaPlayerOnly()
+            currentBgmTrackId = pendingId
+            pendingBgmTrackId = null
+        } else {
+            val player = mediaPlayer
+            if (player != null) {
+                try {
+                    if (player.isPlaying) {
+                        player.pause()
+                    }
+                } catch (t: Throwable) {
+                    if (isDebuggable) {
+                        Log.w(TAG, "MediaPlayer pause failed: ${t.message}")
+                    }
+                }
+            }
+        }
     }
 
-    private fun resumeSoundPoolOnBackground() {
+    private fun resumeAudioOnBackground() {
+        audioPaused = false
         try {
             soundPool?.autoResume()
         } catch (t: Throwable) {
@@ -190,6 +256,289 @@ class MainActivity : FlutterActivity() {
                 Log.w(TAG, "SoundPool autoResume failed: ${t.message}")
             }
         }
+        if (!bgmShouldBePlaying) return
+        val player = mediaPlayer
+        if (player != null && currentBgmTrackId != null) {
+            try {
+                player.setVolume(0.0f, 0.0f)
+                currentBgmVolume = 0.0f
+                if (!player.isPlaying) {
+                    player.start()
+                }
+                fadeActivePlayerTo(targetBgmVolume, 260L)
+            } catch (t: Throwable) {
+                if (isDebuggable) {
+                    Log.w(TAG, "MediaPlayer resume failed: ${t.message}")
+                }
+                val trackId = currentBgmTrackId
+                releaseMediaPlayerOnly()
+                if (trackId != null) {
+                    startNewBgmPlayer(trackId)
+                }
+            }
+        } else {
+            val trackId = currentBgmTrackId
+            if (trackId != null && bgmPaths.containsKey(trackId)) {
+                startNewBgmPlayer(trackId)
+            }
+        }
+    }
+
+    private fun initBgmOnBackground(paths: Map<String, String>) {
+        bgmPaths.clear()
+        bgmPaths.putAll(paths)
+        // If Dart requested a track before synthesis/caching completed, start it now.
+        if (bgmShouldBePlaying && !audioPaused && mediaPlayer == null) {
+            val trackId = pendingBgmTrackId ?: currentBgmTrackId
+            if (trackId != null && bgmPaths.containsKey(trackId)) {
+                pendingBgmTrackId = null
+                startNewBgmPlayer(trackId)
+            }
+        }
+    }
+
+    private fun playBgmOnBackground(trackId: String, volume: Float) {
+        targetBgmVolume = volume
+        bgmShouldBePlaying = true
+
+        if (audioPaused) {
+            if (trackId != currentBgmTrackId) {
+                releaseMediaPlayerOnly()
+                currentBgmTrackId = trackId
+                pendingBgmTrackId = null
+            }
+            return
+        }
+
+        val existing = mediaPlayer
+        if (existing != null && currentBgmTrackId == trackId && pendingBgmTrackId == null) {
+            try {
+                if (!existing.isPlaying) {
+                    existing.start()
+                }
+                fadeActivePlayerTo(targetBgmVolume, 220L)
+                return
+            } catch (t: Throwable) {
+                if (isDebuggable) {
+                    Log.w(TAG, "MediaPlayer replay failed for $trackId: ${t.message}")
+                }
+                releaseMediaPlayerOnly()
+            }
+        }
+
+        cancelBgmFade()
+        val oldPlayer = mediaPlayer
+        if (oldPlayer != null) {
+            pendingBgmTrackId = trackId
+            fadeOutAndThen(oldPlayer, 250L) {
+                releaseMediaPlayerOnly()
+                val nextId = pendingBgmTrackId
+                pendingBgmTrackId = null
+                if (nextId != null && bgmShouldBePlaying && !audioPaused) {
+                    startNewBgmPlayer(nextId)
+                }
+            }
+        } else {
+            pendingBgmTrackId = null
+            startNewBgmPlayer(trackId)
+        }
+    }
+
+    private fun setBgmVolumeOnBackground(volume: Float) {
+        targetBgmVolume = volume
+        // Do not cancel an in-flight crossfade; the next track will fade in to targetBgmVolume.
+        if (audioPaused || !bgmShouldBePlaying || pendingBgmTrackId != null) return
+        if (mediaPlayer != null) {
+            fadeActivePlayerTo(targetBgmVolume, 200L)
+        }
+    }
+
+    private fun stopBgmOnBackground() {
+        bgmShouldBePlaying = false
+        targetBgmVolume = 0.0f
+        pendingBgmTrackId = null
+        cancelBgmFade()
+        val oldPlayer = mediaPlayer
+        if (oldPlayer != null) {
+            fadeOutAndThen(oldPlayer, 250L) {
+                releaseMediaPlayerOnly()
+                currentBgmTrackId = null
+            }
+        } else {
+            currentBgmTrackId = null
+        }
+    }
+
+    private fun startNewBgmPlayer(trackId: String) {
+        currentBgmTrackId = trackId
+        val path = bgmPaths[trackId] ?: return
+        if (audioPaused || !bgmShouldBePlaying) return
+
+        var player: MediaPlayer? = null
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+
+            player = MediaPlayer().apply {
+                setAudioAttributes(attrs)
+                setDataSource(path)
+                isLooping = true
+                prepare()
+                setVolume(0.0f, 0.0f)
+                setOnErrorListener { mp, what, extra ->
+                    if (isDebuggable) {
+                        Log.w(TAG, "MediaPlayer error what=$what extra=$extra")
+                    }
+                    if (mp === mediaPlayer) {
+                        releaseMediaPlayerOnly()
+                    }
+                    true
+                }
+                start()
+            }
+            mediaPlayer = player
+            currentBgmVolume = 0.0f
+            fadeActivePlayerTo(targetBgmVolume, 300L)
+        } catch (t: Throwable) {
+            if (isDebuggable) {
+                Log.w(TAG, "MediaPlayer start failed for $trackId: ${t.message}")
+            }
+            try {
+                player?.release()
+            } catch (_: Throwable) {
+            }
+            if (mediaPlayer === player) {
+                mediaPlayer = null
+                currentBgmVolume = 0.0f
+            }
+        }
+    }
+
+    private fun fadeActivePlayerTo(endVolume: Float, durationMs: Long) {
+        val player = mediaPlayer ?: return
+        cancelBgmFade()
+        val startVol = currentBgmVolume
+        val clampedEnd = endVolume.coerceIn(0.0f, 1.0f)
+        val delta = clampedEnd - startVol
+        if (kotlin.math.abs(delta) < 0.005f || durationMs <= 0L) {
+            safeSetPlayerVolume(player, clampedEnd)
+            currentBgmVolume = clampedEnd
+            return
+        }
+        val handler = feedbackHandler ?: return
+        val stepMs = 25L
+        val totalSteps = (durationMs / stepMs).toInt().coerceAtLeast(1)
+        var step = 0
+
+        val runnable = object : Runnable {
+            override fun run() {
+                if (this !== activeFadeRunnable) return
+                val active = mediaPlayer
+                if (active !== player) {
+                    activeFadeRunnable = null
+                    return
+                }
+                step += 1
+                if (step >= totalSteps) {
+                    safeSetPlayerVolume(player, clampedEnd)
+                    currentBgmVolume = clampedEnd
+                    activeFadeRunnable = null
+                } else {
+                    val t = step.toFloat() / totalSteps.toFloat()
+                    val v = (startVol + delta * t).coerceIn(0.0f, 1.0f)
+                    safeSetPlayerVolume(player, v)
+                    currentBgmVolume = v
+                    handler.postDelayed(this, stepMs)
+                }
+            }
+        }
+        activeFadeRunnable = runnable
+        handler.postDelayed(runnable, stepMs)
+    }
+
+    private fun fadeOutAndThen(player: MediaPlayer, durationMs: Long, onComplete: () -> Unit) {
+        val handler = feedbackHandler
+        val startVol = currentBgmVolume
+        if (handler == null || startVol <= 0.005f || durationMs <= 0L) {
+            safeSetPlayerVolume(player, 0.0f)
+            currentBgmVolume = 0.0f
+            onComplete()
+            return
+        }
+        val stepMs = 25L
+        val totalSteps = (durationMs / stepMs).toInt().coerceAtLeast(1)
+        var step = 0
+
+        val runnable = object : Runnable {
+            override fun run() {
+                if (this !== activeFadeRunnable) return
+                step += 1
+                if (step >= totalSteps) {
+                    safeSetPlayerVolume(player, 0.0f)
+                    currentBgmVolume = 0.0f
+                    activeFadeRunnable = null
+                    onComplete()
+                } else {
+                    val t = step.toFloat() / totalSteps.toFloat()
+                    val v = (startVol * (1.0f - t)).coerceIn(0.0f, 1.0f)
+                    safeSetPlayerVolume(player, v)
+                    currentBgmVolume = v
+                    handler.postDelayed(this, stepMs)
+                }
+            }
+        }
+        activeFadeRunnable = runnable
+        handler.postDelayed(runnable, stepMs)
+    }
+
+    private fun safeSetPlayerVolume(player: MediaPlayer, volume: Float) {
+        try {
+            player.setVolume(volume, volume)
+        } catch (t: Throwable) {
+            if (isDebuggable) {
+                Log.w(TAG, "MediaPlayer setVolume failed: ${t.message}")
+            }
+        }
+    }
+
+    private fun cancelBgmFade() {
+        val runnable = activeFadeRunnable
+        if (runnable != null) {
+            feedbackHandler?.removeCallbacks(runnable)
+            activeFadeRunnable = null
+        }
+    }
+
+    private fun releaseMediaPlayerOnly() {
+        val player = mediaPlayer
+        mediaPlayer = null
+        currentBgmVolume = 0.0f
+        if (player != null) {
+            try {
+                if (player.isPlaying) {
+                    player.stop()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                player.release()
+            } catch (t: Throwable) {
+                if (isDebuggable) {
+                    Log.w(TAG, "MediaPlayer release failed: ${t.message}")
+                }
+            }
+        }
+    }
+
+    private fun releaseBgmOnBackground() {
+        cancelBgmFade()
+        bgmShouldBePlaying = false
+        currentBgmTrackId = null
+        pendingBgmTrackId = null
+        targetBgmVolume = 0.0f
+        releaseMediaPlayerOnly()
     }
 
     private fun releaseSoundPoolOnBackground() {
@@ -279,6 +628,7 @@ class MainActivity : FlutterActivity() {
         feedbackHandler = null
         if (handler != null && thread != null) {
             handler.post {
+                releaseBgmOnBackground()
                 releaseSoundPoolOnBackground()
                 thread.quitSafely()
             }
