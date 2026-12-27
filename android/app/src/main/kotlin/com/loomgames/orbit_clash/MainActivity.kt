@@ -3,7 +3,9 @@ package com.loomgames.orbit_clash
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.media.AudioAttributes
-import android.media.MediaPlayer
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.SoundPool
 import android.os.Build
 import android.os.Handler
@@ -17,6 +19,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 
 class MainActivity : FlutterActivity() {
@@ -34,7 +39,7 @@ class MainActivity : FlutterActivity() {
 
     // Background music state (strictly accessed on feedbackThread only).
     private val bgmPaths = HashMap<String, String>()
-    private var mediaPlayer: MediaPlayer? = null
+    private var bgmPlayer: GaplessWavPlayer? = null
     private var currentBgmTrackId: String? = null
     private var pendingBgmTrackId: String? = null
     private var currentBgmVolume: Float = 0.0f
@@ -96,13 +101,13 @@ class MainActivity : FlutterActivity() {
 
             "playBgm" -> {
                 val id = call.argument<String>("id") ?: return
-                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.34f)
+                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.36f)
                     .coerceIn(0.0f, 1.0f)
                 handler.post { playBgmOnBackground(id, volume) }
             }
 
             "setBgmVolume" -> {
-                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.34f)
+                val volume = (call.argument<Number>("volume")?.toFloat() ?: 0.36f)
                     .coerceIn(0.0f, 1.0f)
                 handler.post { setBgmVolumeOnBackground(volume) }
             }
@@ -228,22 +233,11 @@ class MainActivity : FlutterActivity() {
         val pendingId = pendingBgmTrackId
         if (pendingId != null) {
             // Finalize pending track switch so resume starts the requested track cleanly.
-            releaseMediaPlayerOnly()
+            releaseBgmPlayerOnly()
             currentBgmTrackId = pendingId
             pendingBgmTrackId = null
         } else {
-            val player = mediaPlayer
-            if (player != null) {
-                try {
-                    if (player.isPlaying) {
-                        player.pause()
-                    }
-                } catch (t: Throwable) {
-                    if (isDebuggable) {
-                        Log.w(TAG, "MediaPlayer pause failed: ${t.message}")
-                    }
-                }
-            }
+            bgmPlayer?.pause()
         }
     }
 
@@ -257,27 +251,15 @@ class MainActivity : FlutterActivity() {
             }
         }
         if (!bgmShouldBePlaying) return
-        val player = mediaPlayer
-        if (player != null && currentBgmTrackId != null) {
-            try {
-                player.setVolume(0.0f, 0.0f)
-                currentBgmVolume = 0.0f
-                if (!player.isPlaying) {
-                    player.start()
-                }
-                fadeActivePlayerTo(targetBgmVolume, 260L)
-            } catch (t: Throwable) {
-                if (isDebuggable) {
-                    Log.w(TAG, "MediaPlayer resume failed: ${t.message}")
-                }
-                val trackId = currentBgmTrackId
-                releaseMediaPlayerOnly()
-                if (trackId != null) {
-                    startNewBgmPlayer(trackId)
-                }
-            }
+        val player = bgmPlayer
+        if (player != null && player.isAlive && currentBgmTrackId != null) {
+            player.setVolume(0.0f)
+            currentBgmVolume = 0.0f
+            player.resume()
+            fadeActivePlayerTo(targetBgmVolume, 260L)
         } else {
             val trackId = currentBgmTrackId
+            releaseBgmPlayerOnly()
             if (trackId != null && bgmPaths.containsKey(trackId)) {
                 startNewBgmPlayer(trackId)
             }
@@ -288,7 +270,7 @@ class MainActivity : FlutterActivity() {
         bgmPaths.clear()
         bgmPaths.putAll(paths)
         // If Dart requested a track before synthesis/caching completed, start it now.
-        if (bgmShouldBePlaying && !audioPaused && mediaPlayer == null) {
+        if (bgmShouldBePlaying && !audioPaused && bgmPlayer == null) {
             val trackId = pendingBgmTrackId ?: currentBgmTrackId
             if (trackId != null && bgmPaths.containsKey(trackId)) {
                 pendingBgmTrackId = null
@@ -303,35 +285,26 @@ class MainActivity : FlutterActivity() {
 
         if (audioPaused) {
             if (trackId != currentBgmTrackId) {
-                releaseMediaPlayerOnly()
+                releaseBgmPlayerOnly()
                 currentBgmTrackId = trackId
                 pendingBgmTrackId = null
             }
             return
         }
 
-        val existing = mediaPlayer
-        if (existing != null && currentBgmTrackId == trackId && pendingBgmTrackId == null) {
-            try {
-                if (!existing.isPlaying) {
-                    existing.start()
-                }
-                fadeActivePlayerTo(targetBgmVolume, 220L)
-                return
-            } catch (t: Throwable) {
-                if (isDebuggable) {
-                    Log.w(TAG, "MediaPlayer replay failed for $trackId: ${t.message}")
-                }
-                releaseMediaPlayerOnly()
-            }
+        val existing = bgmPlayer
+        if (existing != null && existing.isAlive && currentBgmTrackId == trackId && pendingBgmTrackId == null) {
+            existing.resume()
+            fadeActivePlayerTo(targetBgmVolume, 220L)
+            return
         }
 
         cancelBgmFade()
-        val oldPlayer = mediaPlayer
-        if (oldPlayer != null) {
+        val oldPlayer = bgmPlayer
+        if (oldPlayer != null && oldPlayer.isAlive) {
             pendingBgmTrackId = trackId
             fadeOutAndThen(oldPlayer, 250L) {
-                releaseMediaPlayerOnly()
+                releaseBgmPlayerOnly()
                 val nextId = pendingBgmTrackId
                 pendingBgmTrackId = null
                 if (nextId != null && bgmShouldBePlaying && !audioPaused) {
@@ -339,6 +312,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         } else {
+            releaseBgmPlayerOnly()
             pendingBgmTrackId = null
             startNewBgmPlayer(trackId)
         }
@@ -348,7 +322,7 @@ class MainActivity : FlutterActivity() {
         targetBgmVolume = volume
         // Do not cancel an in-flight crossfade; the next track will fade in to targetBgmVolume.
         if (audioPaused || !bgmShouldBePlaying || pendingBgmTrackId != null) return
-        if (mediaPlayer != null) {
+        if (bgmPlayer != null) {
             fadeActivePlayerTo(targetBgmVolume, 200L)
         }
     }
@@ -358,13 +332,14 @@ class MainActivity : FlutterActivity() {
         targetBgmVolume = 0.0f
         pendingBgmTrackId = null
         cancelBgmFade()
-        val oldPlayer = mediaPlayer
-        if (oldPlayer != null) {
+        val oldPlayer = bgmPlayer
+        if (oldPlayer != null && oldPlayer.isAlive) {
             fadeOutAndThen(oldPlayer, 250L) {
-                releaseMediaPlayerOnly()
+                releaseBgmPlayerOnly()
                 currentBgmTrackId = null
             }
         } else {
+            releaseBgmPlayerOnly()
             currentBgmTrackId = null
         }
     }
@@ -374,56 +349,45 @@ class MainActivity : FlutterActivity() {
         val path = bgmPaths[trackId] ?: return
         if (audioPaused || !bgmShouldBePlaying) return
 
-        var player: MediaPlayer? = null
+        var player: GaplessWavPlayer? = null
         try {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_GAME)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-
-            player = MediaPlayer().apply {
-                setAudioAttributes(attrs)
-                setDataSource(path)
-                isLooping = true
-                prepare()
-                setVolume(0.0f, 0.0f)
-                setOnErrorListener { mp, what, extra ->
-                    if (isDebuggable) {
-                        Log.w(TAG, "MediaPlayer error what=$what extra=$extra")
-                    }
-                    if (mp === mediaPlayer) {
-                        releaseMediaPlayerOnly()
-                    }
-                    true
+            player = GaplessWavPlayer(path) { failedPlayer, errorCode ->
+                if (isDebuggable) {
+                    Log.w(TAG, "AudioTrack stream error=$errorCode for $trackId")
                 }
-                start()
+                feedbackHandler?.post {
+                    if (bgmPlayer === failedPlayer) {
+                        releaseBgmPlayerOnly()
+                        if (bgmShouldBePlaying && !audioPaused && currentBgmTrackId == trackId) {
+                            startNewBgmPlayer(trackId)
+                        }
+                    }
+                }
             }
-            mediaPlayer = player
+            player.start(initialVolume = 0.0f)
+            bgmPlayer = player
             currentBgmVolume = 0.0f
             fadeActivePlayerTo(targetBgmVolume, 300L)
         } catch (t: Throwable) {
             if (isDebuggable) {
-                Log.w(TAG, "MediaPlayer start failed for $trackId: ${t.message}")
+                Log.w(TAG, "GaplessWavPlayer start failed for $trackId: ${t.message}")
             }
-            try {
-                player?.release()
-            } catch (_: Throwable) {
-            }
-            if (mediaPlayer === player) {
-                mediaPlayer = null
+            player?.stopAndRelease()
+            if (bgmPlayer === player) {
+                bgmPlayer = null
                 currentBgmVolume = 0.0f
             }
         }
     }
 
     private fun fadeActivePlayerTo(endVolume: Float, durationMs: Long) {
-        val player = mediaPlayer ?: return
+        val player = bgmPlayer ?: return
         cancelBgmFade()
         val startVol = currentBgmVolume
         val clampedEnd = endVolume.coerceIn(0.0f, 1.0f)
         val delta = clampedEnd - startVol
         if (kotlin.math.abs(delta) < 0.005f || durationMs <= 0L) {
-            safeSetPlayerVolume(player, clampedEnd)
+            player.setVolume(clampedEnd)
             currentBgmVolume = clampedEnd
             return
         }
@@ -435,20 +399,20 @@ class MainActivity : FlutterActivity() {
         val runnable = object : Runnable {
             override fun run() {
                 if (this !== activeFadeRunnable) return
-                val active = mediaPlayer
-                if (active !== player) {
+                val active = bgmPlayer
+                if (active !== player || !player.isAlive) {
                     activeFadeRunnable = null
                     return
                 }
                 step += 1
                 if (step >= totalSteps) {
-                    safeSetPlayerVolume(player, clampedEnd)
+                    player.setVolume(clampedEnd)
                     currentBgmVolume = clampedEnd
                     activeFadeRunnable = null
                 } else {
                     val t = step.toFloat() / totalSteps.toFloat()
                     val v = (startVol + delta * t).coerceIn(0.0f, 1.0f)
-                    safeSetPlayerVolume(player, v)
+                    player.setVolume(v)
                     currentBgmVolume = v
                     handler.postDelayed(this, stepMs)
                 }
@@ -458,11 +422,11 @@ class MainActivity : FlutterActivity() {
         handler.postDelayed(runnable, stepMs)
     }
 
-    private fun fadeOutAndThen(player: MediaPlayer, durationMs: Long, onComplete: () -> Unit) {
+    private fun fadeOutAndThen(player: GaplessWavPlayer, durationMs: Long, onComplete: () -> Unit) {
         val handler = feedbackHandler
         val startVol = currentBgmVolume
-        if (handler == null || startVol <= 0.005f || durationMs <= 0L) {
-            safeSetPlayerVolume(player, 0.0f)
+        if (handler == null || startVol <= 0.005f || durationMs <= 0L || !player.isAlive) {
+            player.setVolume(0.0f)
             currentBgmVolume = 0.0f
             onComplete()
             return
@@ -475,15 +439,15 @@ class MainActivity : FlutterActivity() {
             override fun run() {
                 if (this !== activeFadeRunnable) return
                 step += 1
-                if (step >= totalSteps) {
-                    safeSetPlayerVolume(player, 0.0f)
+                if (step >= totalSteps || !player.isAlive) {
+                    player.setVolume(0.0f)
                     currentBgmVolume = 0.0f
                     activeFadeRunnable = null
                     onComplete()
                 } else {
                     val t = step.toFloat() / totalSteps.toFloat()
                     val v = (startVol * (1.0f - t)).coerceIn(0.0f, 1.0f)
-                    safeSetPlayerVolume(player, v)
+                    player.setVolume(v)
                     currentBgmVolume = v
                     handler.postDelayed(this, stepMs)
                 }
@@ -491,16 +455,6 @@ class MainActivity : FlutterActivity() {
         }
         activeFadeRunnable = runnable
         handler.postDelayed(runnable, stepMs)
-    }
-
-    private fun safeSetPlayerVolume(player: MediaPlayer, volume: Float) {
-        try {
-            player.setVolume(volume, volume)
-        } catch (t: Throwable) {
-            if (isDebuggable) {
-                Log.w(TAG, "MediaPlayer setVolume failed: ${t.message}")
-            }
-        }
     }
 
     private fun cancelBgmFade() {
@@ -511,25 +465,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun releaseMediaPlayerOnly() {
-        val player = mediaPlayer
-        mediaPlayer = null
+    private fun releaseBgmPlayerOnly() {
+        val player = bgmPlayer
+        bgmPlayer = null
         currentBgmVolume = 0.0f
-        if (player != null) {
-            try {
-                if (player.isPlaying) {
-                    player.stop()
-                }
-            } catch (_: Throwable) {
-            }
-            try {
-                player.release()
-            } catch (t: Throwable) {
-                if (isDebuggable) {
-                    Log.w(TAG, "MediaPlayer release failed: ${t.message}")
-                }
-            }
-        }
+        player?.stopAndRelease()
     }
 
     private fun releaseBgmOnBackground() {
@@ -538,7 +478,7 @@ class MainActivity : FlutterActivity() {
         currentBgmTrackId = null
         pendingBgmTrackId = null
         targetBgmVolume = 0.0f
-        releaseMediaPlayerOnly()
+        releaseBgmPlayerOnly()
     }
 
     private fun releaseSoundPoolOnBackground() {
@@ -634,5 +574,393 @@ class MainActivity : FlutterActivity() {
             }
         }
         super.onDestroy()
+    }
+
+    /**
+     * Sample-accurate, zero-gap looping 16-bit PCM WAV player backed by [AudioTrack].
+     *
+     * Wraps reads seamlessly across the end of the WAV data chunk back to frame 0
+     * inside a single PCM buffer, avoiding Android MediaPlayer's seek/flush loop gap.
+     */
+    private class GaplessWavPlayer(
+        private val filePath: String,
+        private val onStreamError: (GaplessWavPlayer, Int) -> Unit,
+    ) {
+        private data class WavInfo(
+            val sampleRate: Int,
+            val channels: Int,
+            val frameSize: Int,
+            val dataOffset: Long,
+            val dataSize: Long,
+        )
+
+        private val stateLock = Object()
+        private var raf: RandomAccessFile? = null
+        private var audioTrack: AudioTrack? = null
+        private var writerThread: Thread? = null
+
+        @Volatile
+        private var running: Boolean = false
+
+        @Volatile
+        private var paused: Boolean = false
+
+        @Volatile
+        private var released: Boolean = false
+
+        val isAlive: Boolean
+            get() = running && !released
+
+        fun start(initialVolume: Float) {
+            val file = RandomAccessFile(filePath, "r")
+            val info = try {
+                parseWavHeader(file)
+            } catch (t: Throwable) {
+                try {
+                    file.close()
+                } catch (_: Throwable) {
+                }
+                throw t
+            }
+
+            val channelMask = if (info.channels == 1) {
+                AudioFormat.CHANNEL_OUT_MONO
+            } else {
+                AudioFormat.CHANNEL_OUT_STEREO
+            }
+            val encoding = AudioFormat.ENCODING_PCM_16BIT
+            val minBuf = AudioTrack.getMinBufferSize(info.sampleRate, channelMask, encoding)
+            if (minBuf <= 0) {
+                file.close()
+                throw IllegalStateException("Invalid AudioTrack minBufferSize=$minBuf")
+            }
+
+            // ~185ms buffer @ 44.1kHz stereo 16-bit for glitch-free playback across GC pauses.
+            val rawBufSize = maxOf(minBuf * 4, 32768)
+            val bufferSize = (rawBufSize / info.frameSize) * info.frameSize
+
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+
+            val format = AudioFormat.Builder()
+                .setEncoding(encoding)
+                .setSampleRate(info.sampleRate)
+                .setChannelMask(channelMask)
+                .build()
+
+            val track = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                AudioTrack(
+                    attrs,
+                    format,
+                    bufferSize,
+                    AudioTrack.MODE_STREAM,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE,
+                )
+            }
+
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                track.release()
+                file.close()
+                throw IllegalStateException("AudioTrack failed to initialize")
+            }
+
+            track.setVolume(initialVolume.coerceIn(0.0f, 1.0f))
+            file.seek(info.dataOffset)
+
+            raf = file
+            audioTrack = track
+            running = true
+            paused = false
+            released = false
+
+            track.play()
+
+            val thread = Thread({ streamLoop(file, info, track) }, "OrbitClashBgmStream")
+            writerThread = thread
+            thread.start()
+        }
+
+        fun setVolume(volume: Float) {
+            synchronized(stateLock) {
+                val track = audioTrack ?: return
+                if (released) return
+                try {
+                    track.setVolume(volume.coerceIn(0.0f, 1.0f))
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun pause() {
+            synchronized(stateLock) {
+                if (released || !running || paused) return
+                paused = true
+                try {
+                    val track = audioTrack
+                    if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                    }
+                } catch (_: Throwable) {
+                }
+                stateLock.notifyAll()
+            }
+        }
+
+        fun resume() {
+            synchronized(stateLock) {
+                if (released || !running || !paused) return
+                paused = false
+                try {
+                    val track = audioTrack
+                    if (track != null && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        track.play()
+                    }
+                } catch (_: Throwable) {
+                }
+                stateLock.notifyAll()
+            }
+        }
+
+        fun stopAndRelease() {
+            synchronized(stateLock) {
+                running = false
+                paused = false
+                try {
+                    val track = audioTrack
+                    if (track != null && !released) {
+                        track.pause()
+                        track.flush()
+                        track.stop()
+                    }
+                } catch (_: Throwable) {
+                }
+                stateLock.notifyAll()
+            }
+        }
+
+        private fun streamLoop(file: RandomAccessFile, info: WavInfo, track: AudioTrack) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            // Exact multiple of frameSize so stereo frames never split across chunks.
+            val chunkSize = (8192 / info.frameSize) * info.frameSize
+            val chunk = ByteArray(chunkSize)
+            var chunkValid = 0
+            var chunkOffset = 0
+            var posInData = 0L
+
+            try {
+                while (true) {
+                    synchronized(stateLock) {
+                        while (running && paused) {
+                            try {
+                                stateLock.wait()
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                        if (!running || released) return
+                    }
+
+                    if (chunkOffset >= chunkValid) {
+                        val (filled, nextPos) = readWrapped(file, info, posInData, chunk, chunkSize)
+                        chunkValid = filled
+                        chunkOffset = 0
+                        posInData = nextPos
+                        if (chunkValid <= 0) break
+                    }
+
+                    val written: Int
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        synchronized(stateLock) {
+                            if (!running || released) return
+                            if (paused) continue
+                            written = track.write(
+                                chunk,
+                                chunkOffset,
+                                chunkValid - chunkOffset,
+                                AudioTrack.WRITE_NON_BLOCKING,
+                            )
+                        }
+                        if (written > 0) {
+                            chunkOffset += written
+                        } else if (written == 0) {
+                            synchronized(stateLock) {
+                                if (!running || released) return
+                                if (!paused) {
+                                    try {
+                                        stateLock.wait(12L)
+                                    } catch (_: InterruptedException) {
+                                        break
+                                    }
+                                }
+                            }
+                        } else {
+                            if (running) {
+                                onStreamError(this, written)
+                            }
+                            break
+                        }
+                    } else {
+                        written = track.write(chunk, chunkOffset, chunkValid - chunkOffset)
+                        if (written > 0) {
+                            chunkOffset += written
+                        } else if (written < 0) {
+                            if (running) {
+                                onStreamError(this, written)
+                            }
+                            break
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                if (running) {
+                    onStreamError(this, -1)
+                }
+            } finally {
+                synchronized(stateLock) {
+                    running = false
+                    if (!released) {
+                        released = true
+                        try {
+                            track.pause()
+                            track.flush()
+                            track.stop()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            track.release()
+                        } catch (_: Throwable) {
+                        }
+                        audioTrack = null
+                    }
+                }
+                try {
+                    file.close()
+                } catch (_: Throwable) {
+                }
+                raf = null
+            }
+        }
+
+        private fun readWrapped(
+            file: RandomAccessFile,
+            info: WavInfo,
+            startPos: Long,
+            dest: ByteArray,
+            length: Int,
+        ): Pair<Int, Long> {
+            var filled = 0
+            var pos = startPos
+            var eofRetries = 0
+
+            while (filled < length) {
+                val remaining = info.dataSize - pos
+                if (remaining <= 0L) {
+                    pos = 0L
+                    file.seek(info.dataOffset)
+                    continue
+                }
+                val toRead = minOf((length - filled).toLong(), remaining).toInt()
+                val n = file.read(dest, filled, toRead)
+                if (n <= 0) {
+                    eofRetries += 1
+                    if (eofRetries > 2) break
+                    pos = 0L
+                    file.seek(info.dataOffset)
+                    continue
+                }
+                eofRetries = 0
+                filled += n
+                pos += n
+            }
+
+            // Guarantee an integral number of audio frames.
+            val alignedFilled = (filled / info.frameSize) * info.frameSize
+            return Pair(alignedFilled, pos)
+        }
+
+        private fun parseWavHeader(file: RandomAccessFile): WavInfo {
+            val fileLen = file.length()
+            if (fileLen < 44L) {
+                throw IllegalArgumentException("WAV file too small: $fileLen bytes")
+            }
+
+            val riff = ByteArray(12)
+            file.seek(0L)
+            file.readFully(riff)
+            if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(riff, 8, 4, Charsets.US_ASCII) != "WAVE"
+            ) {
+                throw IllegalArgumentException("Invalid RIFF/WAVE header")
+            }
+
+            var audioFormat = 0
+            var channels = 0
+            var sampleRate = 0
+            var bitsPerSample = 0
+            var dataOffset = -1L
+            var dataSize = 0L
+
+            val chunkHeader = ByteArray(8)
+            while (file.filePointer + 8L <= fileLen) {
+                file.readFully(chunkHeader)
+                val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                val chunkSize = ByteBuffer.wrap(chunkHeader, 4, 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .int.toLong() and 0xFFFFFFFFL
+                val chunkDataStart = file.filePointer
+
+                if (chunkId == "fmt " && chunkSize >= 16L && chunkDataStart + 16L <= fileLen) {
+                    val fmt = ByteArray(16)
+                    file.readFully(fmt)
+                    val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                    audioFormat = bb.getShort(0).toInt() and 0xFFFF
+                    channels = bb.getShort(2).toInt() and 0xFFFF
+                    sampleRate = bb.getInt(4)
+                    bitsPerSample = bb.getShort(14).toInt() and 0xFFFF
+                } else if (chunkId == "data") {
+                    dataOffset = chunkDataStart
+                    dataSize = minOf(chunkSize, fileLen - chunkDataStart)
+                }
+
+                if (audioFormat != 0 && dataOffset >= 0L) {
+                    break
+                }
+
+                // RIFF chunks are padded to even byte boundaries.
+                val nextChunk = chunkDataStart + chunkSize + (chunkSize and 1L)
+                if (nextChunk <= chunkDataStart || nextChunk > fileLen) break
+                file.seek(nextChunk)
+            }
+
+            if (audioFormat != 1 || bitsPerSample != 16 || channels !in 1..2 || sampleRate <= 0) {
+                throw IllegalArgumentException(
+                    "Unsupported WAV format: fmt=$audioFormat ch=$channels sr=$sampleRate bits=$bitsPerSample",
+                )
+            }
+
+            val frameSize = channels * 2
+            val alignedDataSize = (dataSize / frameSize) * frameSize
+            if (dataOffset < 0L || alignedDataSize < frameSize) {
+                throw IllegalArgumentException("Invalid WAV data chunk")
+            }
+
+            return WavInfo(
+                sampleRate = sampleRate,
+                channels = channels,
+                frameSize = frameSize,
+                dataOffset = dataOffset,
+                dataSize = alignedDataSize,
+            )
+        }
     }
 }
